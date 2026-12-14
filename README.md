@@ -53,6 +53,7 @@ The repository ships with a `reveng` CLI that wraps a set of Claude Code agents 
 ```bash
 git clone https://github.com/marc0der/reveng
 cd reveng
+git checkout v0.2.1
 ./install.sh
 ```
 
@@ -76,7 +77,7 @@ Override the destinations with the `REVENG_BIN_DIR` and `REVENG_CONFIG_DIR` envi
 After installation, verify with:
 
 ```bash
-reveng version    # prints: reveng 0.2.0
+reveng version    # prints: reveng 0.2.1
 ```
 
 If `~/.local/bin` is not already on your `PATH`, add it to your shell profile:
