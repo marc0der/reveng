@@ -60,7 +60,10 @@ describe("checkPackage", () => {
   test("names an agent without frontmatter", () => {
     const copy = copyPackage();
     writeFileSync(join(copy, "agents/reveng-step.md"), "No frontmatter here.\n");
-    assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: no frontmatter"]);
+    assert.deepEqual(checkPackage(copy), [
+      "agents/reveng-step.md: no frontmatter",
+      "workflows/reveng-doctor.js: names unknown agent reveng-step",
+    ]);
   });
 
   test("names a skill without a name", () => {
@@ -78,7 +81,10 @@ describe("checkPackage", () => {
   test("names an agent whose name lacks the prefix", () => {
     const copy = copyPackage();
     rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^name:.*$/m, "name: step"));
-    assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: name step lacks reveng- prefix"]);
+    assert.deepEqual(checkPackage(copy), [
+      "agents/reveng-step.md: name step lacks reveng- prefix",
+      "workflows/reveng-doctor.js: names unknown agent reveng-step",
+    ]);
   });
 
   test("names a skill whose directory and name lack the prefix", () => {
@@ -93,7 +99,10 @@ describe("checkPackage", () => {
   test("names a workflow file that lacks the prefix", () => {
     const copy = copyPackage();
     renameSync(join(copy, "workflows/reveng-doctor.js"), join(copy, "workflows/doctor.js"));
-    assert.deepEqual(checkPackage(copy), ["workflows/doctor.js: name doctor lacks reveng- prefix"]);
+    assert.deepEqual(checkPackage(copy), [
+      "workflows/doctor.js: name doctor lacks reveng- prefix",
+      "skills/reveng-doctor/SKILL.md: names missing workflow reveng-doctor.js",
+    ]);
   });
 
   test("names a skill whose name differs from its directory", () => {
@@ -159,6 +168,34 @@ describe("checkPackage", () => {
     withRunner(copy, (runner) => ({ ...runner, command: "/usr/bin/node" }));
     assert.deepEqual(checkPackage(copy), [
       "agents/reveng-step.md: runner holds path /usr/bin/node",
+    ]);
+  });
+
+  test("names a workflow agent that no agent file defines", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) =>
+      text.replace('"reveng-step"', '"reveng-missing"'),
+    );
+    assert.deepEqual(checkPackage(copy), [
+      "workflows/reveng-doctor.js: names unknown agent reveng-missing",
+    ]);
+  });
+
+  test("names a workflow script that is not in scripts", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace("/doctor.mjs", "/missing.mjs"));
+    assert.deepEqual(checkPackage(copy), [
+      "workflows/reveng-doctor.js: names missing script missing.mjs",
+    ]);
+  });
+
+  test("names a skill workflow that does not exist", () => {
+    const copy = copyPackage();
+    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) =>
+      text.replace("workflows/reveng-doctor.js", "workflows/reveng-missing.js"),
+    );
+    assert.deepEqual(checkPackage(copy), [
+      "skills/reveng-doctor/SKILL.md: names missing workflow reveng-missing.js",
     ]);
   });
 });
