@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 function checkPackage(request) {
@@ -30,7 +30,17 @@ function checkScripts(request) {
   }
 }
 
+function checkWorkspace(request) {
+  const isGitRepository =
+    typeof request.workspace === "string" && existsSync(join(request.workspace, ".git"));
+  return {
+    name: "workspace",
+    status: isGitRepository ? "ok" : "warn",
+    detail: `${request.workspace} is ${isGitRepository ? "a" : "not a"} Git repository`,
+  };
+}
+
 const request = JSON.parse(readFileSync(0, "utf8"));
-const checks = [checkPackage(request), checkNode(), checkScripts(request)];
+const checks = [checkPackage(request), checkNode(), checkScripts(request), checkWorkspace(request)];
 const verdict = checks.some((check) => check.status === "fail") ? "blocked" : "ok";
 console.log(JSON.stringify({ verdict, checks }));
