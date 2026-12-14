@@ -188,7 +188,8 @@ reveng/
 ├── container/                        # Devcontainer used by `reveng sandbox`
 ├── specs/NNN-<name>.md               # Specifications, numbered in order (see rules/specs.md)
 ├── rules/                            # Rules for working on this repo
-├── CLAUDE.md                         # Conventions for working in this source repo
+├── AGENTS.md                         # Runbook for agents working on this repo
+├── CLAUDE.md                         # Points Claude Code at AGENTS.md
 └── README.md
 ```
 
