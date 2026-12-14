@@ -39,6 +39,7 @@ describe("reveng-step runner", () => {
     dir = mkdtempSync(join(tmpdir(), "reveng-step-"));
     scripts = {
       echo: join(dir, "echo.mjs"),
+      padded: join(dir, "padded.mjs"),
       failing: join(dir, "failing.mjs"),
       silent: join(dir, "silent.mjs"),
       oversize: join(dir, "oversize.mjs"),
@@ -48,7 +49,14 @@ describe("reveng-step runner", () => {
       scripts.echo,
       'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => process.stdout.write(s));\n',
     );
-    writeFileSync(scripts.failing, 'process.stderr.write("boom"); process.exit(3);\n');
+    writeFileSync(
+      scripts.padded,
+      'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => process.stdout.write(` ${s}\\n`));\n',
+    );
+    writeFileSync(
+      scripts.failing,
+      'process.stdout.write(\'{"ok":true}\'); process.stderr.write("boom"); process.exit(3);\n',
+    );
     writeFileSync(scripts.silent, "\n");
     writeFileSync(scripts.oversize, `process.stdout.write("x".repeat(${OVERSIZE_BYTES}));\n`);
     writeFileSync(
@@ -67,9 +75,9 @@ describe("reveng-step runner", () => {
 
   test("passes the request to the script and prints its stdout unchanged", () => {
     const request = { name: "reveng", nested: { list: [1, 2, 3] } };
-    const result = runStep(stdinFor(scripts.echo, request));
+    const result = runStep(stdinFor(scripts.padded, request));
     assert.equal(result.status, 0);
-    assert.equal(result.stdout, JSON.stringify(request));
+    assert.equal(result.stdout, ` ${JSON.stringify(request)}\n`);
   });
 
   test("ignores the pi-subagents text around the request line", () => {
