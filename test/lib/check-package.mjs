@@ -39,10 +39,44 @@ function checkFrontmatter(root, resource) {
   return failures;
 }
 
-function checkWorkflowNames(root) {
-  return listFiles(join(root, "workflows"), (entry) => entry.endsWith(".js")).flatMap((entry) =>
-    checkPrefix(`workflows/${entry}`, entry.replace(/\.js$/, "")),
-  );
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const RUN_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const RUN_KEY_LITERAL = /\bruns\.run\(\s*(["'`])((?:(?!\1)[^\\])*)\1/g;
+
+function compilesAsAsyncBody(source) {
+  try {
+    new AsyncFunction("args", "runs", source);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runKeys(source) {
+  return [...source.matchAll(RUN_KEY_LITERAL)]
+    .filter(([, quote, key]) => quote !== "`" || !key.includes("${"))
+    .map(([, , key]) => key);
+}
+
+function checkWorkflowSource(file, source) {
+  const failures = [];
+  if (!compilesAsAsyncBody(source)) failures.push(`${file}: does not parse as an async function body`);
+  if (/\basync\b/.test(source)) failures.push(`${file}: contains async`);
+  if (source.includes("import(")) failures.push(`${file}: contains import(`);
+  for (const key of runKeys(source)) {
+    if (!RUN_KEY_PATTERN.test(key)) failures.push(`${file}: runs.run key ${key} does not match`);
+  }
+  return failures;
+}
+
+function checkWorkflows(root) {
+  return listFiles(join(root, "workflows"), (entry) => entry.endsWith(".js")).flatMap((entry) => {
+    const file = `workflows/${entry}`;
+    return [
+      ...checkPrefix(file, entry.replace(/\.js$/, "")),
+      ...checkWorkflowSource(file, readFileSync(join(root, file), "utf8")),
+    ];
+  });
 }
 
 function resourceFiles(root) {
@@ -60,6 +94,6 @@ export function checkPackage(root) {
   return [
     ...checkDeclaredPaths(root, manifest),
     ...resourceFiles(root).flatMap((resource) => checkFrontmatter(root, resource)),
-    ...checkWorkflowNames(root),
+    ...checkWorkflows(root),
   ];
 }
