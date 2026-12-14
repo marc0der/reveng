@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parseFrontmatter } from "./frontmatter.mjs";
+import { compileWorkflow } from "./workflow.mjs";
 
 function listFiles(dir, pick) {
   if (!existsSync(dir)) return [];
@@ -75,13 +76,12 @@ function checkFrontmatter(root, resource) {
   return failures;
 }
 
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const RUN_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const RUN_KEY_LITERAL = /\bruns\.run\(\s*(["'`])((?:(?!\1)[^\\])*)\1/g;
 
 function compilesAsAsyncBody(source) {
   try {
-    new AsyncFunction("args", "runs", source);
+    compileWorkflow(source);
     return true;
   } catch {
     return false;
