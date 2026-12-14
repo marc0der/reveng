@@ -11,6 +11,8 @@ const agentFile = fileURLToPath(new URL("../agents/reveng-step.md", import.meta.
 const runner = JSON.parse(parseFrontmatter(readFileSync(agentFile, "utf8")).runner);
 
 const OVERSIZE_BYTES = 71680;
+const MAX_OUTPUT_BYTES = 61440;
+const STDERR_END = "end of stderr";
 
 function piSubagentsStdin(taskLines) {
   return [
@@ -40,6 +42,7 @@ describe("reveng-step runner", () => {
       failing: join(dir, "failing.mjs"),
       silent: join(dir, "silent.mjs"),
       oversize: join(dir, "oversize.mjs"),
+      floodingStderr: join(dir, "flooding-stderr.mjs"),
     };
     writeFileSync(
       scripts.echo,
@@ -48,6 +51,10 @@ describe("reveng-step runner", () => {
     writeFileSync(scripts.failing, 'process.stderr.write("boom"); process.exit(3);\n');
     writeFileSync(scripts.silent, "\n");
     writeFileSync(scripts.oversize, `process.stdout.write("x".repeat(${OVERSIZE_BYTES}));\n`);
+    writeFileSync(
+      scripts.floodingStderr,
+      `process.stderr.write("x".repeat(${OVERSIZE_BYTES - STDERR_END.length}) + ${JSON.stringify(STDERR_END)}); process.exit(1);\n`,
+    );
   });
 
   after(() => {
@@ -95,5 +102,13 @@ describe("reveng-step runner", () => {
   test("reports result over 60 KiB when the script prints 70 KiB", () => {
     const result = runStep(stdinFor(scripts.oversize, {}));
     assert.equal(result.stdout, '{"error":"result over 60 KiB"}');
+  });
+
+  test("keeps the end of a 70 KiB stderr within 60 KiB of error output", () => {
+    const result = runStep(stdinFor(scripts.floodingStderr, {}));
+    assert.ok(Buffer.byteLength(result.stdout) <= MAX_OUTPUT_BYTES);
+    const output = JSON.parse(result.stdout);
+    assert.equal(typeof output.error, "string");
+    assert.ok(output.error.endsWith(STDERR_END));
   });
 });
