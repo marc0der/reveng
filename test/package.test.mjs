@@ -149,6 +149,14 @@ describe("checkPackage", () => {
     assert.deepEqual(checkPackage(copy), ["scripts/broken.mjs: does not parse as an ES module"]);
   });
 
+  for (const script of ["broken.js", "common.cjs"]) {
+    test(`names script ${script} that is not an .mjs ES module`, () => {
+      const copy = copyPackage();
+      writeFileSync(join(copy, "scripts", script), "export const ok = true;\n");
+      assert.deepEqual(checkPackage(copy), [`scripts/${script}: is not an .mjs ES module`]);
+    });
+  }
+
   test("names an agent runner that is not JSON", () => {
     const copy = copyPackage();
     rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^runner:.*$/m, "runner: node step"));
@@ -186,6 +194,14 @@ describe("checkPackage", () => {
     rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace("/doctor.mjs", "/missing.mjs"));
     assert.deepEqual(checkPackage(copy), [
       "workflows/reveng-doctor.js: names missing script missing.mjs",
+    ]);
+  });
+
+  test("names a workflow script with a .js extension that is not in scripts", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace("/doctor.mjs", "/doctor.js"));
+    assert.deepEqual(checkPackage(copy), [
+      "workflows/reveng-doctor.js: names missing script doctor.js",
     ]);
   });
 

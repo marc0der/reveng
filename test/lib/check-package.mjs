@@ -100,8 +100,9 @@ function checkWorkflows(root) {
 }
 
 function checkScripts(root) {
-  return listFiles(join(root, "scripts"), (entry) => entry.endsWith(".mjs")).flatMap((entry) => {
+  return listFiles(join(root, "scripts"), (entry) => SCRIPT_FILE.test(entry)).flatMap((entry) => {
     const file = `scripts/${entry}`;
+    if (!entry.endsWith(".mjs")) return [`${file}: is not an .mjs ES module`];
     const { status } = spawnSync(process.execPath, ["--check", join(root, file)]);
     return status === 0 ? [] : [`${file}: does not parse as an ES module`];
   });
@@ -118,7 +119,7 @@ function resourceFiles(root) {
 }
 
 const AGENT_PROPERTY = /\bagent\s*:\s*(["'`])([^"'`]*)\1/g;
-const SCRIPT_LITERAL = /(["'`])([^"'`\n]*\.mjs)\1/g;
+const SCRIPT_LITERAL = /(["'`])([^"'`\n]*\.(?:js|mjs|cjs))\1/g;
 const WORKFLOW_MENTION = /\bworkflows\/([\w.-]+\.js)/g;
 
 function quotedValues(source, pattern, group) {
