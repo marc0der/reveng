@@ -1,0 +1,19 @@
+{
+  "name": "reveng",
+  "version": "0.3.0",
+  "description": "Reverse-engineers legacy applications into analyses, a PRD and feature specifications.",
+  "keywords": ["pi-package"],
+  "license": "MIT",
+  "pi": {
+    "skills": ["./skills"],
+    "subagents": {
+      "agents": ["./agents"]
+    }
+  },
+  "reveng": {
+    "testedWith": {
+      "pi": "1.7.0",
+      "pi-subagents": "0.87.0"
+    }
+  }
+}
