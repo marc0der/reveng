@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -212,6 +212,50 @@ describe("checkPackage", () => {
     );
     assert.deepEqual(checkPackage(copy), [
       "skills/reveng-doctor/SKILL.md: names missing workflow reveng-missing.js",
+    ]);
+  });
+
+  test("names a nested skill workflow that does not exist", () => {
+    const copy = copyPackage();
+    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) =>
+      text.replace("workflows/reveng-doctor.js", "workflows/nested/reveng-doctor.js"),
+    );
+    assert.deepEqual(checkPackage(copy), [
+      "skills/reveng-doctor/SKILL.md: names missing workflow nested/reveng-doctor.js",
+    ]);
+  });
+
+  test("names a nested agent whose name lacks the prefix", () => {
+    const copy = copyPackage();
+    mkdirSync(join(copy, "agents/nested"));
+    cpSync(join(copy, "agents/reveng-step.md"), join(copy, "agents/nested/step.md"));
+    rewrite(copy, "agents/nested/step.md", (text) => text.replace(/^name:.*$/m, "name: step"));
+    assert.deepEqual(checkPackage(copy), ["agents/nested/step.md: name step lacks reveng- prefix"]);
+  });
+
+  test("ignores a chain file in agents", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, "agents/flow.chain.md"), "No frontmatter here.\n");
+    assert.deepEqual(checkPackage(copy), []);
+  });
+
+  test("names a nested skill whose name lacks the prefix", () => {
+    const copy = copyPackage();
+    cpSync(join(copy, "skills/reveng-doctor"), join(copy, "skills/group/doctor"), { recursive: true });
+    rewrite(copy, "skills/group/doctor/SKILL.md", (text) =>
+      text.replace(/^name:.*$/m, "name: doctor"),
+    );
+    assert.deepEqual(checkPackage(copy), [
+      "skills/group/doctor/SKILL.md: name doctor lacks reveng- prefix",
+    ]);
+  });
+
+  test("names a nested workflow file that lacks the prefix", () => {
+    const copy = copyPackage();
+    mkdirSync(join(copy, "workflows/nested"));
+    cpSync(join(copy, "workflows/reveng-doctor.js"), join(copy, "workflows/nested/doctor.js"));
+    assert.deepEqual(checkPackage(copy), [
+      "workflows/nested/doctor.js: name doctor lacks reveng- prefix",
     ]);
   });
 });
