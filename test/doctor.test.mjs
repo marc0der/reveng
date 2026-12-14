@@ -14,9 +14,13 @@ after(() => {
   rmSync(isolatedAgentDir, { recursive: true, force: true });
 });
 
-function runDoctor(request, nodeArgs = []) {
+function runDoctor(request, { nodeArgs = [], home } = {}) {
+  const resolvesAgentDirFromHome = home !== undefined;
   const result = spawnSync(process.execPath, [...nodeArgs, doctorScript], {
-    input: JSON.stringify({ agentDir: isolatedAgentDir, ...request }),
+    input: JSON.stringify(
+      resolvesAgentDirFromHome ? request : { agentDir: isolatedAgentDir, ...request },
+    ),
+    env: resolvesAgentDirFromHome ? { ...process.env, HOME: home } : process.env,
     encoding: "utf8",
   });
   return { status: result.status, output: JSON.parse(result.stdout) };
@@ -95,13 +99,20 @@ describe("doctor node and scripts checks", () => {
     });
   });
 
-  test("fails below Node 22 and blocks the verdict", () => {
-    const preload = join(dir, "old-node.cjs");
+  function preloadNodeVersion(version) {
+    const preload = join(dir, `node-${version}.cjs`);
     writeFileSync(
       preload,
-      'Object.defineProperty(process, "version", { value: "v21.7.0" });\n',
+      `Object.defineProperty(process, "version", { value: ${JSON.stringify(version)} });\n`,
     );
-    const { status, output } = runDoctor({ packageRoot: dir, scripts: dir }, ["--require", preload]);
+    return ["--require", preload];
+  }
+
+  test("fails below Node 22 and blocks the verdict", () => {
+    const { status, output } = runDoctor(
+      { packageRoot: dir, scripts: dir },
+      { nodeArgs: preloadNodeVersion("v21.7.0") },
+    );
     assert.equal(status, 0);
     assert.deepEqual(checkNamed(output, "node"), {
       name: "node",
@@ -109,6 +120,18 @@ describe("doctor node and scripts checks", () => {
       detail: "v21.7.0",
     });
     assert.equal(output.verdict, "blocked");
+  });
+
+  test("reports Node 22.0.0 as ok", () => {
+    const { output } = runDoctor(
+      { packageRoot: dir, scripts: dir },
+      { nodeArgs: preloadNodeVersion("v22.0.0") },
+    );
+    assert.deepEqual(checkNamed(output, "node"), {
+      name: "node",
+      status: "ok",
+      detail: "v22.0.0",
+    });
   });
 
   test("reports a listable scripts directory as ok with its path", () => {
@@ -128,6 +151,14 @@ describe("doctor node and scripts checks", () => {
     assert.match(check.detail, /absent/);
     assert.equal(output.verdict, "blocked");
   });
+
+  test("fails when the scripts path names a regular file", () => {
+    const { output } = runDoctor({ packageRoot: dir, scripts: join(dir, "package.json") });
+    const check = checkNamed(output, "scripts");
+    assert.equal(check.status, "fail");
+    assert.match(check.detail, /ENOTDIR/);
+    assert.equal(output.verdict, "blocked");
+  });
 });
 
 describe("doctor workspace check", () => {
@@ -145,6 +176,17 @@ describe("doctor workspace check", () => {
   test("reports a workspace holding .git as ok", () => {
     const workspace = mkdtempSync(join(dir, "git-"));
     mkdirSync(join(workspace, ".git"));
+    const { output } = runDoctor({ packageRoot: dir, scripts: dir, workspace });
+    assert.deepEqual(checkNamed(output, "workspace"), {
+      name: "workspace",
+      status: "ok",
+      detail: `${workspace} is a Git repository`,
+    });
+  });
+
+  test("reports a workspace whose .git is a file as ok", () => {
+    const workspace = mkdtempSync(join(dir, "worktree-"));
+    writeFileSync(join(workspace, ".git"), "gitdir: /elsewhere/.git/worktrees/reveng\n");
     const { output } = runDoctor({ packageRoot: dir, scripts: dir, workspace });
     assert.deepEqual(checkNamed(output, "workspace"), {
       name: "workspace",
@@ -229,6 +271,20 @@ describe("doctor pi-subagents check", () => {
     assert.equal(checkNamed(output, "pi-subagents").status, "ok");
   });
 
+  test("finds the user-scope copy under HOME when the request names no agentDir", () => {
+    const home = mkdtempSync(join(dir, "home-"));
+    installIn(join(home, ".pi", "agent"), settingsDeclaring("npm:pi-subagents"), "0.87.0");
+    const { output } = runDoctor(
+      { packageRoot: packageRootTesting("0.87.0"), scripts: dir },
+      { home },
+    );
+    assert.deepEqual(checkNamed(output, "pi-subagents"), {
+      name: "pi-subagents",
+      status: "ok",
+      detail: "0.87.0",
+    });
+  });
+
   test("prefers the project-scope copy over the user-scope copy", () => {
     const workspace = mkdtempSync(join(dir, "workspace-"));
     const agentDir = mkdtempSync(join(dir, "agent-"));
@@ -252,6 +308,21 @@ describe("doctor pi-subagents check", () => {
       agentDir,
     });
     assert.equal(status, 0);
+    assert.deepEqual(checkNamed(output, "pi-subagents"), {
+      name: "pi-subagents",
+      status: "warn",
+      detail: "unknown",
+    });
+  });
+
+  test("warns with detail unknown when only a similarly named package is declared", () => {
+    const agentDir = mkdtempSync(join(dir, "agent-"));
+    installIn(agentDir, settingsDeclaring("npm:pi-subagents-extra"), "0.87.0");
+    const { output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      agentDir,
+    });
     assert.deepEqual(checkNamed(output, "pi-subagents"), {
       name: "pi-subagents",
       status: "warn",
@@ -288,5 +359,20 @@ describe("doctor pi-subagents check", () => {
     assert.match(check.detail, /0\.0\.1/);
     assert.match(check.detail, /0\.87\.0/);
     assert.equal(output.verdict, "ok");
+  });
+
+  test("warns when the installed copy is newer than testedWith", () => {
+    const agentDir = mkdtempSync(join(dir, "agent-"));
+    installIn(agentDir, settingsDeclaring("npm:pi-subagents"), "0.90.0");
+    const { output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      agentDir,
+    });
+    assert.deepEqual(checkNamed(output, "pi-subagents"), {
+      name: "pi-subagents",
+      status: "warn",
+      detail: "0.90.0 installed, 0.87.0 tested",
+    });
   });
 });
