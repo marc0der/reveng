@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { parseFrontmatter } from "./frontmatter.mjs";
 
 function listFiles(dir, pick) {
@@ -117,6 +117,48 @@ function resourceFiles(root) {
   return [...skillFiles, ...agentFiles];
 }
 
+const AGENT_PROPERTY = /\bagent\s*:\s*(["'`])([^"'`]*)\1/g;
+const SCRIPT_LITERAL = /(["'`])([^"'`\n]*\.mjs)\1/g;
+const WORKFLOW_MENTION = /\bworkflows\/([\w.-]+\.js)/g;
+
+function quotedValues(source, pattern, group) {
+  return [...source.matchAll(pattern)].map((match) => match[group]);
+}
+
+function agentNames(root) {
+  return resourceFiles(root)
+    .filter((resource) => resource.isAgent)
+    .map((resource) => parseFrontmatter(readFileSync(join(root, resource.file), "utf8"))?.name);
+}
+
+function checkWorkflowReferences(root) {
+  const knownAgents = agentNames(root);
+  return listFiles(join(root, "workflows"), (entry) => entry.endsWith(".js")).flatMap((entry) => {
+    const file = `workflows/${entry}`;
+    const source = readFileSync(join(root, file), "utf8");
+    const unknownAgents = quotedValues(source, AGENT_PROPERTY, 2).filter(
+      (agent) => !knownAgents.includes(agent),
+    );
+    const missingScripts = quotedValues(source, SCRIPT_LITERAL, 2)
+      .map((literal) => basename(literal))
+      .filter((script) => !existsSync(join(root, "scripts", script)));
+    return [
+      ...unknownAgents.map((agent) => `${file}: names unknown agent ${agent}`),
+      ...missingScripts.map((script) => `${file}: names missing script ${script}`),
+    ];
+  });
+}
+
+function checkSkillReferences(root) {
+  return resourceFiles(root)
+    .filter((resource) => resource.directory)
+    .flatMap(({ file }) =>
+      quotedValues(readFileSync(join(root, file), "utf8"), WORKFLOW_MENTION, 1)
+        .filter((workflow) => !existsSync(join(root, "workflows", workflow)))
+        .map((workflow) => `${file}: names missing workflow ${workflow}`),
+    );
+}
+
 export function checkPackage(root) {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   return [
@@ -124,5 +166,7 @@ export function checkPackage(root) {
     ...resourceFiles(root).flatMap((resource) => checkFrontmatter(root, resource)),
     ...checkWorkflows(root),
     ...checkScripts(root),
+    ...checkWorkflowReferences(root),
+    ...checkSkillReferences(root),
   ];
 }
