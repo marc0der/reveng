@@ -56,6 +56,7 @@ describe("doctor package check", () => {
     const check = checkNamed(output, "package");
     assert.equal(check.status, "fail");
     assert.match(check.detail, /package\.json/);
+    assert.match(check.detail, /ENOENT/);
   });
 
   test("fails when package.json is not JSON", () => {
@@ -78,6 +79,7 @@ describe("doctor node and scripts checks", () => {
 
   before(() => {
     dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "9.8.7" }));
   });
 
   after(() => {
@@ -133,6 +135,7 @@ describe("doctor workspace check", () => {
 
   before(() => {
     dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "9.8.7" }));
   });
 
   after(() => {
@@ -159,6 +162,7 @@ describe("doctor workspace check", () => {
       status: "warn",
       detail: `${workspace} is not a Git repository`,
     });
+    assert.equal(output.verdict, "ok");
   });
 
   test("lists checks in the order package, pi-subagents, node, scripts, workspace", () => {
@@ -263,7 +267,11 @@ describe("doctor pi-subagents check", () => {
       scripts: dir,
       agentDir,
     });
-    assert.equal(checkNamed(output, "pi-subagents").detail, "unknown");
+    assert.deepEqual(checkNamed(output, "pi-subagents"), {
+      name: "pi-subagents",
+      status: "warn",
+      detail: "unknown",
+    });
   });
 
   test("warns naming both versions when the copy differs from testedWith", () => {
