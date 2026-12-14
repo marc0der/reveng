@@ -78,6 +78,21 @@ describe("checkPackage", () => {
     assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: no description"]);
   });
 
+  test("names an agent without a name", () => {
+    const copy = copyPackage();
+    rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^name:.*\n/m, ""));
+    assert.deepEqual(checkPackage(copy), [
+      "agents/reveng-step.md: no name",
+      "workflows/reveng-doctor.js: names unknown agent reveng-step",
+    ]);
+  });
+
+  test("names a skill without a description", () => {
+    const copy = copyPackage();
+    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) => text.replace(/^description:.*\n/m, ""));
+    assert.deepEqual(checkPackage(copy), ["skills/reveng-doctor/SKILL.md: no description"]);
+  });
+
   test("names an agent whose name lacks the prefix", () => {
     const copy = copyPackage();
     rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^name:.*$/m, "name: step"));
@@ -143,6 +158,28 @@ describe("checkPackage", () => {
     ]);
   });
 
+  for (const [label, key] of [["a 129-character", "a".repeat(129)], ["the dot-led", ".doctor"]]) {
+    test(`names ${label} runs.run key`, () => {
+      const copy = copyPackage();
+      rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace('"doctor"', `"${key}"`));
+      assert.deepEqual(checkPackage(copy), [
+        `workflows/reveng-doctor.js: runs.run key ${key} does not match`,
+      ]);
+    });
+  }
+
+  test("accepts a runs.run key of 128 characters", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace('"doctor"', `"${"a".repeat(128)}"`));
+    assert.deepEqual(checkPackage(copy), []);
+  });
+
+  test("accepts a workflow comment with the word asynchronously", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => `// runs the doctor asynchronously\n${text}`);
+    assert.deepEqual(checkPackage(copy), []);
+  });
+
   test("names a script that does not parse as an ES module", () => {
     const copy = copyPackage();
     writeFileSync(join(copy, "scripts/broken.mjs"), "export const = ;\n");
@@ -171,13 +208,13 @@ describe("checkPackage", () => {
     });
   }
 
-  test("names a runner command that holds a path", () => {
-    const copy = copyPackage();
-    withRunner(copy, (runner) => ({ ...runner, command: "/usr/bin/node" }));
-    assert.deepEqual(checkPackage(copy), [
-      "agents/reveng-step.md: runner holds path /usr/bin/node",
-    ]);
-  });
+  for (const command of ["/usr/bin/node", "./node", "../node", "node.mjs"]) {
+    test(`names runner command ${command}`, () => {
+      const copy = copyPackage();
+      withRunner(copy, (runner) => ({ ...runner, command }));
+      assert.deepEqual(checkPackage(copy), [`agents/reveng-step.md: runner holds path ${command}`]);
+    });
+  }
 
   test("names a workflow agent that no agent file defines", () => {
     const copy = copyPackage();
