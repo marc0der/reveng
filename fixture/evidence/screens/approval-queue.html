@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <title>Brightwater Orders - Approval queue</title>
+</head>
+<body>
+  <header>
+    <h1>Approval queue</h1>
+    <p>Signed in as Marguerite Oyelaran (Approver)</p>
+  </header>
+  <main>
+    <table>
+      <thead>
+        <tr><th>Order</th><th>Total (GBP)</th><th>Required approvals</th><th>Received</th><th>Action</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a href="order-detail.html">PO-1002</a></td>
+          <td>6,450.00</td>
+          <td>2</td>
+          <td>1</td>
+          <td>
+            <form action="/approvals/1002" method="post">
+              <input type="text" name="comment" placeholder="Comment">
+              <button type="submit" name="decision" value="APPROVED">Approve</button>
+              <button type="submit" name="decision" value="REJECTED">Reject</button>
+            </form>
+          </td>
+        </tr>
+        <tr>
+          <td><a href="order-detail.html">PO-1004</a></td>
+          <td>310.00</td>
+          <td>1</td>
+          <td>0</td>
+          <td>
+            <form action="/approvals/1004" method="post">
+              <input type="text" name="comment" placeholder="Comment">
+              <button type="submit" name="decision" value="APPROVED">Approve</button>
+              <button type="submit" name="decision" value="REJECTED">Reject</button>
+            </form>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>

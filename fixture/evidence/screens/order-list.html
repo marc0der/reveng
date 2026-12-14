@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <title>Brightwater Orders - Purchase orders</title>
+</head>
+<body>
+  <header>
+    <h1>Purchase orders</h1>
+    <nav>
+      <a href="order-list.html">Orders</a>
+      <a href="approval-queue.html">Approval queue</a>
+    </nav>
+  </header>
+  <main>
+    <form action="/orders" method="get">
+      <label for="status">Status</label>
+      <select id="status" name="status">
+        <option value="">All</option>
+        <option value="DRAFT">Draft</option>
+        <option value="SUBMITTED">Submitted</option>
+        <option value="APPROVED">Approved</option>
+        <option value="REJECTED">Rejected</option>
+      </select>
+      <button type="submit">Filter</button>
+    </form>
+    <table>
+      <thead>
+        <tr><th>Order</th><th>Supplier</th><th>Requested by</th><th>Total (GBP)</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><a href="order-detail.html">PO-1001</a></td><td>Fernhill Stationery</td><td>Odette Marsh</td><td>240.00</td><td>APPROVED</td></tr>
+        <tr><td><a href="order-detail.html">PO-1002</a></td><td>Kestrel Office Supplies</td><td>Idris Calder</td><td>6,450.00</td><td>SUBMITTED</td></tr>
+        <tr><td><a href="order-detail.html">PO-1003</a></td><td>Larkspur Catering</td><td>Odette Marsh</td><td>980.50</td><td>DRAFT</td></tr>
+      </tbody>
+    </table>
+    <a href="order-detail.html" class="button">New order</a>
+  </main>
+</body>
+</html>

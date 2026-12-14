@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <title>Brightwater Orders - Order PO-1002</title>
+</head>
+<body>
+  <header>
+    <h1>Order PO-1002</h1>
+    <p>Status: <strong>SUBMITTED</strong></p>
+  </header>
+  <main>
+    <dl>
+      <dt>Supplier</dt><dd>Kestrel Office Supplies</dd>
+      <dt>Requested by</dt><dd>Idris Calder</dd>
+      <dt>Cost centre</dt><dd>CC-204</dd>
+    </dl>
+    <table>
+      <thead>
+        <tr><th>Line</th><th>Description</th><th>Quantity</th><th>Unit price (GBP)</th><th>Line total (GBP)</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td>Adjustable desk frame</td><td>10</td><td>520.00</td><td>5,200.00</td></tr>
+        <tr><td>2</td><td>Cable tray</td><td>25</td><td>50.00</td><td>1,250.00</td></tr>
+      </tbody>
+    </table>
+    <p>Order total: <strong>6,450.00 GBP</strong></p>
+    <h2>Approvals</h2>
+    <table>
+      <thead>
+        <tr><th>Approver</th><th>Level</th><th>Decision</th><th>Decided at</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Marguerite Oyelaran</td><td>FIRST</td><td>APPROVED</td><td>2026-03-02 09:14</td></tr>
+      </tbody>
+    </table>
+    <form action="/orders/1002/submit" method="post">
+      <button type="submit" disabled>Submit for approval</button>
+    </form>
+    <a href="order-list.html">Back to orders</a>
+  </main>
+</body>
+</html>
