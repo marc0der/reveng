@@ -61,6 +61,14 @@ describe("reveng-doctor workflow", () => {
     assert.equal(check.detail, '{"checks":[]}');
   });
 
+  test("reports a plain text step output as the step check detail", async () => {
+    const runs = stubRuns({ output: "Error: child crashed" });
+
+    const check = stepCheck(await workflow(args, runs));
+
+    assert.equal(check.detail, "Error: child crashed");
+  });
+
   test("reports no step output for an empty output", async () => {
     const runs = stubRuns({ output: "" });
 
@@ -98,5 +106,14 @@ describe("reveng-doctor workflow", () => {
     assert.ok(task.script.endsWith("/doctor.mjs"), task.script);
     assert.equal(task.script, "/opt/reveng/scripts/doctor.mjs");
     assert.deepEqual(task.request, args);
+  });
+
+  test("passes the task to reveng-step as one line", async () => {
+    const runs = stubRuns({ output: '{"verdict":"ok","checks":[]}' });
+
+    await workflow(args, runs);
+
+    const [{ params }] = runs.calls;
+    assert.ok(!params.task.includes("\n"), params.task);
   });
 });
