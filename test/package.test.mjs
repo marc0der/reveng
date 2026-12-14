@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { checkPackage } from "./lib/check-package.mjs";
+
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+const packageEntries = ["package.json", "skills", "agents", "workflows", "scripts", "templates"];
+const copies = [];
+
+after(() => {
+  for (const copy of copies) rmSync(copy, { recursive: true, force: true });
+});
+
+function copyPackage() {
+  const copy = mkdtempSync(join(tmpdir(), "reveng-package-"));
+  copies.push(copy);
+  for (const entry of packageEntries) {
+    cpSync(join(repositoryRoot, entry), join(copy, entry), { recursive: true });
+  }
+  return copy;
+}
+
+function rewrite(copy, file, change) {
+  const path = join(copy, file);
+  writeFileSync(path, change(readFileSync(path, "utf8")));
+}
+
+describe("checkPackage", () => {
+  test("accepts the repository root", () => {
+    assert.deepEqual(checkPackage(repositoryRoot), []);
+  });
+
+  test("names a missing skills path", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "skills"), { recursive: true });
+    assert.ok(checkPackage(copy).includes("missing path ./skills"));
+  });
+
+  test("names a missing agents path", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "agents"), { recursive: true });
+    assert.ok(checkPackage(copy).includes("missing path ./agents"));
+  });
+
+  test("names a skill without frontmatter", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, "skills/reveng-doctor/SKILL.md"), "No frontmatter here.\n");
+    assert.deepEqual(checkPackage(copy), ["skills/reveng-doctor/SKILL.md: no frontmatter"]);
+  });
+
+  test("names an agent without frontmatter", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, "agents/reveng-step.md"), "No frontmatter here.\n");
+    assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: no frontmatter"]);
+  });
+
+  test("names a skill without a name", () => {
+    const copy = copyPackage();
+    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) => text.replace(/^name:.*\n/m, ""));
+    assert.deepEqual(checkPackage(copy), ["skills/reveng-doctor/SKILL.md: no name"]);
+  });
+
+  test("names an agent without a description", () => {
+    const copy = copyPackage();
+    rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^description:.*\n/m, ""));
+    assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: no description"]);
+  });
+});
