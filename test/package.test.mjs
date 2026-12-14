@@ -28,6 +28,12 @@ function rewrite(copy, file, change) {
   writeFileSync(path, change(readFileSync(path, "utf8")));
 }
 
+function withRunner(copy, change) {
+  rewrite(copy, "agents/reveng-step.md", (text) =>
+    text.replace(/^runner: (.*)$/m, (_, json) => `runner: ${JSON.stringify(change(JSON.parse(json)))}`),
+  );
+}
+
 describe("checkPackage", () => {
   test("accepts the repository root", () => {
     assert.deepEqual(checkPackage(repositoryRoot), []);
@@ -125,6 +131,34 @@ describe("checkPackage", () => {
     rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace('"doctor"', '"bad key"'));
     assert.deepEqual(checkPackage(copy), [
       "workflows/reveng-doctor.js: runs.run key bad key does not match",
+    ]);
+  });
+
+  test("names a script that does not parse as an ES module", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, "scripts/broken.mjs"), "export const = ;\n");
+    assert.deepEqual(checkPackage(copy), ["scripts/broken.mjs: does not parse as an ES module"]);
+  });
+
+  test("names an agent runner that is not JSON", () => {
+    const copy = copyPackage();
+    rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^runner:.*$/m, "runner: node step"));
+    assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: runner is not JSON"]);
+  });
+
+  for (const value of ["/opt/step", "./step", "../step", "step.js", "step.mjs", "step.cjs"]) {
+    test(`names runner argument ${value}`, () => {
+      const copy = copyPackage();
+      withRunner(copy, (runner) => ({ ...runner, args: [...runner.args, value] }));
+      assert.deepEqual(checkPackage(copy), [`agents/reveng-step.md: runner holds path ${value}`]);
+    });
+  }
+
+  test("names a runner command that holds a path", () => {
+    const copy = copyPackage();
+    withRunner(copy, (runner) => ({ ...runner, command: "/usr/bin/node" }));
+    assert.deepEqual(checkPackage(copy), [
+      "agents/reveng-step.md: runner holds path /usr/bin/node",
     ]);
   });
 });

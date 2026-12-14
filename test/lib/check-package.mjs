@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseFrontmatter } from "./frontmatter.mjs";
@@ -23,8 +24,26 @@ function checkPrefix(file, name) {
   return name.startsWith(PREFIX) ? [] : [`${file}: name ${name} lacks ${PREFIX} prefix`];
 }
 
+const RELATIVE_OR_ABSOLUTE_PATH = /^(\/|\.\/|\.\.\/)/;
+const SCRIPT_FILE = /\.(js|mjs|cjs)$/;
+
+function checkRunner(file, runnerText) {
+  if (runnerText === undefined) return [];
+  let runner;
+  try {
+    runner = JSON.parse(runnerText);
+  } catch {
+    return [`${file}: runner is not JSON`];
+  }
+  const { command, args } = runner ?? {};
+  return [command, ...(Array.isArray(args) ? args : [])]
+    .filter((value) => typeof value === "string")
+    .filter((value) => RELATIVE_OR_ABSOLUTE_PATH.test(value) || SCRIPT_FILE.test(value))
+    .map((value) => `${file}: runner holds path ${value}`);
+}
+
 function checkFrontmatter(root, resource) {
-  const { file, directory } = resource;
+  const { file, directory, isAgent } = resource;
   const frontmatter = parseFrontmatter(readFileSync(join(root, file), "utf8"));
   if (!frontmatter) return [`${file}: no frontmatter`];
   const failures = [];
@@ -36,6 +55,7 @@ function checkFrontmatter(root, resource) {
     }
   }
   if (!frontmatter.description) failures.push(`${file}: no description`);
+  if (isAgent) failures.push(...checkRunner(file, frontmatter.runner));
   return failures;
 }
 
@@ -79,12 +99,20 @@ function checkWorkflows(root) {
   });
 }
 
+function checkScripts(root) {
+  return listFiles(join(root, "scripts"), (entry) => entry.endsWith(".mjs")).flatMap((entry) => {
+    const file = `scripts/${entry}`;
+    const { status } = spawnSync(process.execPath, ["--check", join(root, file)]);
+    return status === 0 ? [] : [`${file}: does not parse as an ES module`];
+  });
+}
+
 function resourceFiles(root) {
   const skillFiles = listFiles(join(root, "skills"), (entry) =>
     existsSync(join(root, "skills", entry, "SKILL.md")),
   ).map((entry) => ({ file: `skills/${entry}/SKILL.md`, directory: entry }));
   const agentFiles = listFiles(join(root, "agents"), (entry) => entry.endsWith(".md")).map(
-    (entry) => ({ file: `agents/${entry}` }),
+    (entry) => ({ file: `agents/${entry}`, isAgent: true }),
   );
   return [...skillFiles, ...agentFiles];
 }
@@ -95,5 +123,6 @@ export function checkPackage(root) {
     ...checkDeclaredPaths(root, manifest),
     ...resourceFiles(root).flatMap((resource) => checkFrontmatter(root, resource)),
     ...checkWorkflows(root),
+    ...checkScripts(root),
   ];
 }
