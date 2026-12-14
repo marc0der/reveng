@@ -1,11 +1,27 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseFrontmatter } from "./frontmatter.mjs";
 
 function listFiles(dir, pick) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter(pick).sort();
+}
+
+function listFilesRecursive(root, dir, pick) {
+  const path = join(root, dir);
+  if (!existsSync(path)) return [];
+  return readdirSync(path, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => {
+      const file = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) return listFilesRecursive(root, file, pick);
+      return entry.isFile() && pick(entry.name) ? [file] : [];
+    });
+}
+
+function workflowFiles(root) {
+  return listFilesRecursive(root, "workflows", (name) => name.endsWith(".js"));
 }
 
 function checkDeclaredPaths(root, manifest) {
@@ -90,13 +106,10 @@ function checkWorkflowSource(file, source) {
 }
 
 function checkWorkflows(root) {
-  return listFiles(join(root, "workflows"), (entry) => entry.endsWith(".js")).flatMap((entry) => {
-    const file = `workflows/${entry}`;
-    return [
-      ...checkPrefix(file, entry.replace(/\.js$/, "")),
-      ...checkWorkflowSource(file, readFileSync(join(root, file), "utf8")),
-    ];
-  });
+  return workflowFiles(root).flatMap((file) => [
+    ...checkPrefix(file, basename(file, ".js")),
+    ...checkWorkflowSource(file, readFileSync(join(root, file), "utf8")),
+  ]);
 }
 
 function checkScripts(root) {
@@ -109,18 +122,20 @@ function checkScripts(root) {
 }
 
 function resourceFiles(root) {
-  const skillFiles = listFiles(join(root, "skills"), (entry) =>
-    existsSync(join(root, "skills", entry, "SKILL.md")),
-  ).map((entry) => ({ file: `skills/${entry}/SKILL.md`, directory: entry }));
-  const agentFiles = listFiles(join(root, "agents"), (entry) => entry.endsWith(".md")).map(
-    (entry) => ({ file: `agents/${entry}`, isAgent: true }),
-  );
+  const skillFiles = listFilesRecursive(root, "skills", (name) => name === "SKILL.md")
+    .filter((file) => dirname(file) !== "skills")
+    .map((file) => ({ file, directory: basename(dirname(file)) }));
+  const agentFiles = listFilesRecursive(
+    root,
+    "agents",
+    (name) => name.endsWith(".md") && !name.endsWith(".chain.md"),
+  ).map((file) => ({ file, isAgent: true }));
   return [...skillFiles, ...agentFiles];
 }
 
 const AGENT_PROPERTY = /\bagent\s*:\s*(["'`])([^"'`]*)\1/g;
 const SCRIPT_LITERAL = /(["'`])([^"'`\n]*\.(?:js|mjs|cjs))\1/g;
-const WORKFLOW_MENTION = /\bworkflows\/([\w.-]+\.js)/g;
+const WORKFLOW_MENTION = /\bworkflows\/((?:[\w.-]+\/)*[\w.-]+\.js)/g;
 
 function quotedValues(source, pattern, group) {
   return [...source.matchAll(pattern)].map((match) => match[group]);
@@ -134,8 +149,7 @@ function agentNames(root) {
 
 function checkWorkflowReferences(root) {
   const knownAgents = agentNames(root);
-  return listFiles(join(root, "workflows"), (entry) => entry.endsWith(".js")).flatMap((entry) => {
-    const file = `workflows/${entry}`;
+  return workflowFiles(root).flatMap((file) => {
     const source = readFileSync(join(root, file), "utf8");
     const unknownAgents = quotedValues(source, AGENT_PROPERTY, 2).filter(
       (agent) => !knownAgents.includes(agent),
