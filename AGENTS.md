@@ -6,17 +6,25 @@ that.
 
 ## What this is
 
-Reveng reverse-engineers legacy applications into four analyses (domain, interaction,
-application and database), a Product Requirements Document (PRD) synthesised from them, and
-feature specifications decomposed from the PRD. Reveng is being rebuilt as a pi package. The
-Bash CLI ended at tag `v0.2.1`; read its files with `git show v0.2.1:<path>`, and list them with
-`git ls-tree -r --name-only v0.2.1`.
+The repository root is a pi package that a workspace installs with `pi install -l`. Reveng
+reverse-engineers legacy applications into four analyses (domain, interaction, application and
+database), a Product Requirements Document (PRD) synthesised from them, and feature
+specifications decomposed from the PRD. The Bash CLI ended at tag `v0.2.1`; read its files with
+`git show v0.2.1:<path>`, and list them with `git ls-tree -r --name-only v0.2.1`.
 
 ## Map
 
 | Path | Holds |
 |------|-------|
 | `README.md` | The user-facing overview and the project status |
+| `package.json` | The pi package manifest and the `testedWith` versions |
+| `skills/` | The trigger skills |
+| `agents/` | The agents, including the model-free `reveng-step` |
+| `workflows/` | The pi-subagents workflows |
+| `scripts/` | The Node scripts that `reveng-step` runs |
+| `templates/` | The output templates |
+| `fixture/` | The invented application that smoke runs use |
+| `test/` | The `node --test` tests |
 | `specs/` | Numbered specs, in the order they were decided |
 | `docs/adr/` | Decision records |
 | `rules/` | The project rules |
@@ -24,8 +32,20 @@ Bash CLI ended at tag `v0.2.1`; read its files with `git show v0.2.1:<path>`, an
 
 ## Verify
 
-There is no code to verify until the package skeleton lands
-(`specs/004-pi-package-skeleton.md`).
+Run from the repository root:
+
+```bash
+node --test
+```
+
+Smoke run, which calls the parent model once (`<path to reveng>` is this repository):
+
+```bash
+ws=$(mktemp -d) && cp -r fixture/. "$ws" && cd "$ws" && git init -q && pi install -l <path to reveng> --approve
+pi -p --approve --mode json --exclude-tools subagents_enable "/skill:reveng-doctor" < /dev/null
+```
+
+The expected results are in `specs/004-pi-package-skeleton.md`, section 5.
 
 ## Branch
 
