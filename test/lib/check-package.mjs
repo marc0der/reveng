@@ -137,7 +137,7 @@ const AGENT_PROPERTY = /\bagent\s*:\s*(["'`])([^"'`]*)\1/g;
 const SCRIPT_LITERAL = /(["'`])([^"'`\n]*\.(?:js|mjs|cjs))\1/g;
 const WORKFLOW_MENTION = /\bworkflows\/((?:[\w.-]+\/)*[\w.-]+\.js)/g;
 
-function quotedValues(source, pattern, group) {
+function capturedGroups(source, pattern, group) {
   return [...source.matchAll(pattern)].map((match) => match[group]);
 }
 
@@ -151,10 +151,10 @@ function checkWorkflowReferences(root) {
   const knownAgents = agentNames(root);
   return workflowFiles(root).flatMap((file) => {
     const source = readFileSync(join(root, file), "utf8");
-    const unknownAgents = quotedValues(source, AGENT_PROPERTY, 2).filter(
+    const unknownAgents = capturedGroups(source, AGENT_PROPERTY, 2).filter(
       (agent) => !knownAgents.includes(agent),
     );
-    const missingScripts = quotedValues(source, SCRIPT_LITERAL, 2)
+    const missingScripts = capturedGroups(source, SCRIPT_LITERAL, 2)
       .map((literal) => basename(literal))
       .filter((script) => !existsSync(join(root, "scripts", script)));
     return [
@@ -168,7 +168,7 @@ function checkSkillReferences(root) {
   return resourceFiles(root)
     .filter((resource) => resource.directory)
     .flatMap(({ file }) =>
-      quotedValues(readFileSync(join(root, file), "utf8"), WORKFLOW_MENTION, 1)
+      capturedGroups(readFileSync(join(root, file), "utf8"), WORKFLOW_MENTION, 1)
         .filter((workflow) => !existsSync(join(root, "workflows", workflow)))
         .map((workflow) => `${file}: names missing workflow ${workflow}`),
     );
