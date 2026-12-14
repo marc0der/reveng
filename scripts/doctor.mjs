@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 function checkPackage(request) {
@@ -8,6 +9,70 @@ function checkPackage(request) {
   } catch (error) {
     return { name: "package", status: "fail", detail: error.message };
   }
+}
+
+const PI_SUBAGENTS_SOURCE = "npm:pi-subagents";
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function declaresPiSubagents(settingsPath) {
+  try {
+    const packages = readJson(settingsPath).packages;
+    return packages.some((entry) => {
+      const source = typeof entry === "string" ? entry : entry?.source;
+      return (
+        typeof source === "string" &&
+        (source === PI_SUBAGENTS_SOURCE || source.startsWith(`${PI_SUBAGENTS_SOURCE}@`))
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
+function installedPiSubagentsVersion(request) {
+  const installedManifest = ["npm", "node_modules", "pi-subagents", "package.json"];
+  const agentDir = request.agentDir ?? join(homedir(), ".pi", "agent");
+  const scopes = [];
+  if (typeof request.workspace === "string") {
+    scopes.push(join(request.workspace, ".pi"));
+  }
+  scopes.push(agentDir);
+  const declaringScope = scopes.find((scope) => declaresPiSubagents(join(scope, "settings.json")));
+  if (declaringScope === undefined) {
+    return undefined;
+  }
+  try {
+    return readJson(join(declaringScope, ...installedManifest)).version;
+  } catch {
+    return undefined;
+  }
+}
+
+function testedPiSubagentsVersion(request) {
+  try {
+    return readJson(join(request.packageRoot, "package.json")).reveng.testedWith["pi-subagents"];
+  } catch {
+    return undefined;
+  }
+}
+
+function checkPiSubagents(request) {
+  const installed = installedPiSubagentsVersion(request);
+  if (typeof installed !== "string") {
+    return { name: "pi-subagents", status: "warn", detail: "unknown" };
+  }
+  const tested = testedPiSubagentsVersion(request);
+  if (installed !== tested) {
+    return {
+      name: "pi-subagents",
+      status: "warn",
+      detail: `${installed} installed, ${tested ?? "no version"} tested`,
+    };
+  }
+  return { name: "pi-subagents", status: "ok", detail: installed };
 }
 
 const MINIMUM_NODE_MAJOR = 22;
@@ -41,6 +106,12 @@ function checkWorkspace(request) {
 }
 
 const request = JSON.parse(readFileSync(0, "utf8"));
-const checks = [checkPackage(request), checkNode(), checkScripts(request), checkWorkspace(request)];
+const checks = [
+  checkPackage(request),
+  checkPiSubagents(request),
+  checkNode(),
+  checkScripts(request),
+  checkWorkspace(request),
+];
 const verdict = checks.some((check) => check.status === "fail") ? "blocked" : "ok";
 console.log(JSON.stringify({ verdict, checks }));
