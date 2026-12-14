@@ -13,9 +13,10 @@ works there; behaviour belongs in `specs/`, `README.md` and `docs/`, and rules i
 
 ## RULE-007: Manifest paths follow the layout
 
-Change the resource paths in `package.json` in the same commit that moves, renames or adds a
-directory under `skills/`, `agents/` or `workflows/`.
-*Why:* a stale path makes pi load nothing from that directory, and no other check notices it.
+Change the resource paths in `package.json` in the same commit that adds, moves or renames a
+resource directory that pi loads, such as `skills/` or `agents/`.
+*Why:* pi loads only the directories that `package.json` declares, and `checkPackage` notices
+only a declared path that is missing, not an undeclared directory.
 
 ## RULE-008: Smoke-run resource changes
 
