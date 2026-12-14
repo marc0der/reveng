@@ -10,3 +10,22 @@ RULE-001 to RULE-005 are retired with the CLI. Never reuse their numbers.
 Keep `AGENTS.md` to commands, a map of the repository, and pointers. Never describe how the code
 works there; behaviour belongs in `specs/`, `README.md` and `docs/`, and rules in `rules/`.
 *Why:* every agent session loads it whole; narration goes stale and costs tokens on every pass.
+
+## RULE-007: Manifest paths follow the layout
+
+Change the resource paths in `package.json` in the same commit that moves, renames or adds a
+directory under `skills/`, `agents/` or `workflows/`.
+*Why:* a stale path makes pi load nothing from that directory, and no other check notices it.
+
+## RULE-008: Smoke-run resource changes
+
+Smoke-run every change under `skills/`, `agents/` or `workflows/` before its commit, and set
+`testedWith` in `package.json` to the pi and pi-subagents versions of that run in the same commit.
+*Why:* a model-free test cannot show that pi still loads the resource, and `testedWith` is the
+only record of the versions that did.
+
+## RULE-009: Scripts change with their tests
+
+Change a script under `scripts/` in the same commit as its test under `test/`.
+*Why:* `reveng-step` runs the script unattended, and a changed script with an old test passes
+while behaving differently.
