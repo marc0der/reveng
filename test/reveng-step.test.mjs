@@ -49,6 +49,9 @@ describe("reveng-step runner", () => {
       overLimit: join(dir, "over-limit.mjs"),
       multibyte: join(dir, "multibyte.mjs"),
       blank: join(dir, "blank.mjs"),
+      quietFailing: join(dir, "quiet-failing.mjs"),
+      killed: join(dir, "killed.mjs"),
+      blankStderr: join(dir, "blank-stderr.mjs"),
     };
     writeFileSync(
       scripts.echo,
@@ -75,6 +78,9 @@ describe("reveng-step runner", () => {
       `process.stdout.write("\\u00e9".repeat(${MULTIBYTE_CHARS_OVER_LIMIT}));\n`,
     );
     writeFileSync(scripts.blank, 'process.stdout.write("  \\n \\n");\n');
+    writeFileSync(scripts.quietFailing, 'process.stdout.write(\'{"ok":true}\'); process.exit(2);\n');
+    writeFileSync(scripts.killed, 'process.kill(process.pid, "SIGKILL");\n');
+    writeFileSync(scripts.blankStderr, 'process.stderr.write(" \\n"); process.exit(2);\n');
   });
 
   after(() => {
@@ -127,10 +133,26 @@ describe("reveng-step runner", () => {
     assert.deepEqual(JSON.parse(result.stdout), { error: "boom" });
   });
 
-  test("reports an error object when the script prints nothing", () => {
+  test("reports that the script printed nothing when it exits 0 without stdout", () => {
     const output = JSON.parse(runStep(stdinFor(scripts.silent, {})).stdout);
-    assert.equal(typeof output.error, "string");
-    assert.notEqual(output.error.trim(), "");
+    assert.deepEqual(output, { error: "script printed nothing" });
+  });
+
+  test("names the exit status when the script exits non-zero without stderr", () => {
+    const output = JSON.parse(runStep(stdinFor(scripts.quietFailing, {})).stdout);
+    assert.match(output.error, /\b2\b/);
+    assert.doesNotMatch(output.error, /printed nothing/);
+  });
+
+  test("names the exit status when the script exits non-zero with blank stderr", () => {
+    const output = JSON.parse(runStep(stdinFor(scripts.blankStderr, {})).stdout);
+    assert.match(output.error, /\b2\b/);
+  });
+
+  test("names the signal when a signal stops the script without stderr", () => {
+    const output = JSON.parse(runStep(stdinFor(scripts.killed, {})).stdout);
+    assert.match(output.error, /SIGKILL/);
+    assert.doesNotMatch(output.error, /printed nothing/);
   });
 
   test("reports an error object when the script prints only spaces and newlines", () => {
