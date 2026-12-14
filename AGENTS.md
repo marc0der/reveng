@@ -1,48 +1,31 @@
 # AGENTS.md
 
 The runbook for agents working in this repository: what it holds, how to verify a change, and
-where the rules live. It does not describe how the code works — read the code, `specs/` and the
-agent and skill files for that.
+where the rules live. It does not describe how reveng works — read `specs/` and `docs/adr/` for
+that.
 
 ## What this is
 
 Reveng reverse-engineers legacy applications into four analyses (domain, interaction,
 application and database), a Product Requirements Document (PRD) synthesised from them, and
-feature specifications decomposed from the PRD. Today a Bash CLI, `reveng`, runs its agents and
-skills through Claude Code. `install.sh` installs the CLI with the agents, skills, hooks,
-workspace template and container config.
+feature specifications decomposed from the PRD. Reveng is being rebuilt as a pi package. The
+Bash CLI ended at tag `v0.2.1`; read its files with `git show v0.2.1:<path>`, and list them with
+`git ls-tree -r --name-only v0.2.1`.
 
 ## Map
 
 | Path | Holds |
 |------|-------|
-| `reveng` | The whole CLI |
-| `install.sh` | Copies the CLI, agents, skills, hooks, workspace template and container config into place |
-| `agents/<name>/AGENT.md` | The agents: curator, four analysts, PRD synthesis, decomposition |
-| `skills/<name>/SKILL.md` | The skills the agents invoke |
-| `hooks/hooks.json` | Hook configuration |
-| `templates/workspace-CLAUDE.md` | The guidance file `reveng init` writes into a workspace |
-| `container/` | The devcontainer `Dockerfile` and `devcontainer.json` |
+| `README.md` | The user-facing overview and the project status |
 | `specs/` | Numbered specs, in the order they were decided |
-| `docs/adr/` | Decision records, created with the first one |
+| `docs/adr/` | Decision records |
 | `rules/` | The project rules |
+| `assets/` | The mascot image |
 
 ## Verify
 
-The full verification command:
-
-```bash
-bash -n reveng install.sh && shellcheck reveng install.sh
-```
-
-On NixOS without a global `shellcheck`:
-
-```bash
-nix-shell -p shellcheck --run 'bash -n reveng install.sh && shellcheck reveng install.sh'
-```
-
-There is no test suite yet. A change to an agent, skill or template is verified by running the
-affected command in a workspace and reading its output.
+There is no code to verify until the package skeleton lands
+(`specs/004-pi-package-skeleton.md`).
 
 ## Branch
 
