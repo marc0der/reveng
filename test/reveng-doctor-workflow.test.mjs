@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { compileWorkflow } from "./lib/workflow.mjs";
 
 const workflowFile = fileURLToPath(new URL("../workflows/reveng-doctor.js", import.meta.url));
 const workflowSource = readFileSync(workflowFile, "utf8");
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const workflow = new AsyncFunction("args", "runs", workflowSource);
+const workflow = compileWorkflow(workflowSource);
 
 const args = {
   scripts: "/opt/reveng/scripts",
