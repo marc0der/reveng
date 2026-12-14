@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -67,5 +67,36 @@ describe("checkPackage", () => {
     const copy = copyPackage();
     rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^description:.*\n/m, ""));
     assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: no description"]);
+  });
+
+  test("names an agent whose name lacks the prefix", () => {
+    const copy = copyPackage();
+    rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^name:.*$/m, "name: step"));
+    assert.deepEqual(checkPackage(copy), ["agents/reveng-step.md: name step lacks reveng- prefix"]);
+  });
+
+  test("names a skill whose directory and name lack the prefix", () => {
+    const copy = copyPackage();
+    renameSync(join(copy, "skills/reveng-doctor"), join(copy, "skills/doctor"));
+    rewrite(copy, "skills/doctor/SKILL.md", (text) =>
+      text.replace(/^name:.*$/m, "name: doctor"),
+    );
+    assert.deepEqual(checkPackage(copy), ["skills/doctor/SKILL.md: name doctor lacks reveng- prefix"]);
+  });
+
+  test("names a workflow file that lacks the prefix", () => {
+    const copy = copyPackage();
+    renameSync(join(copy, "workflows/reveng-doctor.js"), join(copy, "workflows/doctor.js"));
+    assert.deepEqual(checkPackage(copy), ["workflows/doctor.js: name doctor lacks reveng- prefix"]);
+  });
+
+  test("names a skill whose name differs from its directory", () => {
+    const copy = copyPackage();
+    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) =>
+      text.replace(/^name:.*$/m, "name: reveng-other"),
+    );
+    assert.deepEqual(checkPackage(copy), [
+      "skills/reveng-doctor/SKILL.md: name reveng-other differs from directory reveng-doctor",
+    ]);
   });
 });
