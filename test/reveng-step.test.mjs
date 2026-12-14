@@ -13,6 +13,7 @@ const runner = JSON.parse(parseFrontmatter(readFileSync(agentFile, "utf8")).runn
 const OVERSIZE_BYTES = 71680;
 const MAX_OUTPUT_BYTES = 61440;
 const STDERR_END = "end of stderr";
+const MULTIBYTE_CHARS_OVER_LIMIT = 30721;
 
 function piSubagentsStdin(taskLines) {
   return [
@@ -44,6 +45,10 @@ describe("reveng-step runner", () => {
       silent: join(dir, "silent.mjs"),
       oversize: join(dir, "oversize.mjs"),
       floodingStderr: join(dir, "flooding-stderr.mjs"),
+      atLimit: join(dir, "at-limit.mjs"),
+      overLimit: join(dir, "over-limit.mjs"),
+      multibyte: join(dir, "multibyte.mjs"),
+      blank: join(dir, "blank.mjs"),
     };
     writeFileSync(
       scripts.echo,
@@ -63,6 +68,13 @@ describe("reveng-step runner", () => {
       scripts.floodingStderr,
       `process.stderr.write("x".repeat(${OVERSIZE_BYTES - STDERR_END.length}) + ${JSON.stringify(STDERR_END)}); process.exit(1);\n`,
     );
+    writeFileSync(scripts.atLimit, `process.stdout.write("x".repeat(${MAX_OUTPUT_BYTES}));\n`);
+    writeFileSync(scripts.overLimit, `process.stdout.write("x".repeat(${MAX_OUTPUT_BYTES + 1}));\n`);
+    writeFileSync(
+      scripts.multibyte,
+      `process.stdout.write("\\u00e9".repeat(${MULTIBYTE_CHARS_OVER_LIMIT}));\n`,
+    );
+    writeFileSync(scripts.blank, 'process.stdout.write("  \\n \\n");\n');
   });
 
   after(() => {
@@ -91,8 +103,22 @@ describe("reveng-step runner", () => {
     assert.equal(runStep(stdin).stdout, JSON.stringify(request));
   });
 
+  test("runs the script of the first request line when stdin holds two", () => {
+    const request = { first: true };
+    const stdin = piSubagentsStdin([
+      JSON.stringify({ script: scripts.padded, request }),
+      JSON.stringify({ script: scripts.echo, request }),
+    ]);
+    assert.equal(runStep(stdin).stdout, ` ${JSON.stringify(request)}\n`);
+  });
+
   test("reports no request line when stdin holds none", () => {
     const result = runStep(piSubagentsStdin(["Run the step.", '{"script":"x"}']));
+    assert.equal(result.stdout, '{"error":"no request line"}');
+  });
+
+  test("reports no request line when an absolute script line lacks request", () => {
+    const result = runStep(piSubagentsStdin([JSON.stringify({ script: scripts.echo })]));
     assert.equal(result.stdout, '{"error":"no request line"}');
   });
 
@@ -107,6 +133,26 @@ describe("reveng-step runner", () => {
     assert.notEqual(output.error.trim(), "");
   });
 
+  test("reports an error object when the script prints only spaces and newlines", () => {
+    const result = runStep(stdinFor(scripts.blank, {}));
+    assert.equal(typeof JSON.parse(result.stdout).error, "string");
+  });
+
+  test("passes exactly 60 KiB of stdout through unchanged", () => {
+    const result = runStep(stdinFor(scripts.atLimit, {}));
+    assert.equal(result.stdout, "x".repeat(MAX_OUTPUT_BYTES));
+  });
+
+  test("reports result over 60 KiB when the script prints one byte over 60 KiB", () => {
+    const result = runStep(stdinFor(scripts.overLimit, {}));
+    assert.equal(result.stdout, '{"error":"result over 60 KiB"}');
+  });
+
+  test("counts stdout in bytes, not characters, against the 60 KiB limit", () => {
+    const result = runStep(stdinFor(scripts.multibyte, {}));
+    assert.equal(result.stdout, '{"error":"result over 60 KiB"}');
+  });
+
   test("reports result over 60 KiB when the script prints 70 KiB", () => {
     const result = runStep(stdinFor(scripts.oversize, {}));
     assert.equal(result.stdout, '{"error":"result over 60 KiB"}');
@@ -118,5 +164,24 @@ describe("reveng-step runner", () => {
     const output = JSON.parse(result.stdout);
     assert.equal(typeof output.error, "string");
     assert.ok(output.error.endsWith(STDERR_END));
+  });
+
+  describe("frontmatter", () => {
+    const fields = parseFrontmatter(readFileSync(agentFile, "utf8"));
+
+    test("inherits no project context, global context or skills", () => {
+      assert.equal(fields.inheritProjectContext, "false");
+      assert.equal(fields.inheritGlobalContext, "false");
+      assert.equal(fields.inheritSkills, "false");
+    });
+
+    test("declares no acceptance policy", () => {
+      assert.equal(Object.hasOwn(fields, "acceptance"), false);
+    });
+
+    test("runs as an external CLI that reads the prompt on stdin", () => {
+      assert.equal(runner.type, "external-cli");
+      assert.equal(runner.promptDelivery, "stdin");
+    });
   });
 });
