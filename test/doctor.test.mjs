@@ -8,9 +8,15 @@ import { fileURLToPath } from "node:url";
 
 const doctorScript = fileURLToPath(new URL("../scripts/doctor.mjs", import.meta.url));
 
+const isolatedAgentDir = mkdtempSync(join(tmpdir(), "reveng-agent-dir-"));
+
+after(() => {
+  rmSync(isolatedAgentDir, { recursive: true, force: true });
+});
+
 function runDoctor(request, nodeArgs = []) {
   const result = spawnSync(process.execPath, [...nodeArgs, doctorScript], {
-    input: JSON.stringify(request),
+    input: JSON.stringify({ agentDir: isolatedAgentDir, ...request }),
     encoding: "utf8",
   });
   return { status: result.status, output: JSON.parse(result.stdout) };
@@ -155,11 +161,124 @@ describe("doctor workspace check", () => {
     });
   });
 
-  test("lists checks in the order package, node, scripts, workspace", () => {
+  test("lists checks in the order package, pi-subagents, node, scripts, workspace", () => {
     const { output } = runDoctor({ packageRoot: dir, scripts: dir, workspace: dir });
     assert.deepEqual(
       output.checks.map((check) => check.name),
-      ["package", "node", "scripts", "workspace"],
+      ["package", "pi-subagents", "node", "scripts", "workspace"],
     );
+  });
+});
+
+describe("doctor pi-subagents check", () => {
+  const settingsDeclaring = (source) => JSON.stringify({ packages: [source] });
+  let dir;
+
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
+  });
+
+  after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function packageRootTesting(version) {
+    const packageRoot = mkdtempSync(join(dir, "package-"));
+    writeFileSync(
+      join(packageRoot, "package.json"),
+      JSON.stringify({ version: "0.3.0", reveng: { testedWith: { "pi-subagents": version } } }),
+    );
+    return packageRoot;
+  }
+
+  function installIn(scopeDir, settings, version) {
+    const installed = join(scopeDir, "npm", "node_modules", "pi-subagents");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, "package.json"), JSON.stringify({ version }));
+    writeFileSync(join(scopeDir, "settings.json"), settings);
+  }
+
+  test("reports a project-scope copy at the tested version as ok", () => {
+    const workspace = mkdtempSync(join(dir, "workspace-"));
+    installIn(join(workspace, ".pi"), settingsDeclaring("npm:pi-subagents"), "0.87.0");
+    const { output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      workspace,
+    });
+    assert.deepEqual(checkNamed(output, "pi-subagents"), {
+      name: "pi-subagents",
+      status: "ok",
+      detail: "0.87.0",
+    });
+  });
+
+  test("reports a user-scope copy declared with a version suffix as ok", () => {
+    const agentDir = mkdtempSync(join(dir, "agent-"));
+    installIn(agentDir, JSON.stringify({ packages: [{ source: "npm:pi-subagents@0.87.0" }] }), "0.87.0");
+    const { output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      workspace: mkdtempSync(join(dir, "workspace-")),
+      agentDir,
+    });
+    assert.equal(checkNamed(output, "pi-subagents").status, "ok");
+  });
+
+  test("prefers the project-scope copy over the user-scope copy", () => {
+    const workspace = mkdtempSync(join(dir, "workspace-"));
+    const agentDir = mkdtempSync(join(dir, "agent-"));
+    installIn(join(workspace, ".pi"), settingsDeclaring("npm:pi-subagents"), "0.87.0");
+    installIn(agentDir, settingsDeclaring("npm:pi-subagents"), "0.0.1");
+    const { output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      workspace,
+      agentDir,
+    });
+    assert.equal(checkNamed(output, "pi-subagents").status, "ok");
+  });
+
+  test("warns with detail unknown when no scope declares pi-subagents", () => {
+    const agentDir = mkdtempSync(join(dir, "agent-"));
+    installIn(agentDir, settingsDeclaring("npm:another-package"), "0.87.0");
+    const { status, output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      agentDir,
+    });
+    assert.equal(status, 0);
+    assert.deepEqual(checkNamed(output, "pi-subagents"), {
+      name: "pi-subagents",
+      status: "warn",
+      detail: "unknown",
+    });
+  });
+
+  test("warns with detail unknown when the declared copy is not installed", () => {
+    const agentDir = mkdtempSync(join(dir, "agent-"));
+    writeFileSync(join(agentDir, "settings.json"), settingsDeclaring("npm:pi-subagents"));
+    const { output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      agentDir,
+    });
+    assert.equal(checkNamed(output, "pi-subagents").detail, "unknown");
+  });
+
+  test("warns naming both versions when the copy differs from testedWith", () => {
+    const agentDir = mkdtempSync(join(dir, "agent-"));
+    installIn(agentDir, settingsDeclaring("npm:pi-subagents"), "0.0.1");
+    const { status, output } = runDoctor({
+      packageRoot: packageRootTesting("0.87.0"),
+      scripts: dir,
+      agentDir,
+    });
+    const check = checkNamed(output, "pi-subagents");
+    assert.equal(status, 0);
+    assert.equal(check.status, "warn");
+    assert.match(check.detail, /0\.0\.1/);
+    assert.match(check.detail, /0\.87\.0/);
+    assert.equal(output.verdict, "ok");
   });
 });
