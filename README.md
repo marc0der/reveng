@@ -48,7 +48,7 @@ Without this connector the skill exits cleanly with a notice — the rest of the
 
 ## Installation
 
-The repository ships with a `reveng` CLI that wraps a set of Claude Code agents and skills in command-driven workflows. See [`specs/reveng-cli.md`](specs/reveng-cli.md) for the full specification.
+The repository ships with a `reveng` CLI that wraps a set of Claude Code agents and skills in command-driven workflows. See [`specs/001-reveng-cli.md`](specs/001-reveng-cli.md) for the full specification.
 
 ```bash
 git clone https://github.com/marc0der/reveng
@@ -186,7 +186,8 @@ reveng/
 ├── templates/
 │   └── workspace-CLAUDE.md           # Workspace CLAUDE.md shipped by `reveng init`
 ├── container/                        # Devcontainer used by `reveng sandbox`
-├── specs/                            # Specifications
+├── specs/NNN-<name>.md               # Specifications, numbered in order (see rules/specs.md)
+├── rules/                            # Rules for working on this repo
 ├── CLAUDE.md                         # Conventions for working in this source repo
 └── README.md
 ```

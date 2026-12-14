@@ -1,23 +1,33 @@
+---
+id: "001"
+created: 2026-04-20
+area: ["cli", "install", "init", "runner", "sandbox"]
+---
+
 # reveng CLI — Specification
 
-## Overview
+The founding spec for the `reveng` command-line tool: its commands, installation layout,
+invocation of Claude Code and relationship to ralph. It predates the numbered spec format and
+was renumbered without change to its substance.
+
+## 1. Overview
 
 `reveng` is a standalone bash CLI that wraps the `reveng` Claude Code plugin, providing a command-driven developer experience for reverse-engineering legacy applications.
 
 It is a companion to [ralph](https://github.com/DEFRA/ralph) (the autonomous AI coding agent loop runner used in the re-engineering phase). Ralph handles re-engineering (`ralph plan`, `ralph build`); reveng handles reverse engineering (`reveng curate`, `reveng synth`, `reveng decompose`). Both tools provide their own `sandbox` command for running inside a devcontainer. The two tools share conventions but are independently installable.
 
-## Design Principles
+## 2. Design Principles
 
 - **Headless by default** — commands run non-interactively end-to-end and produce output files
 - **Sensible defaults, escape hatches for power users** — works out of the box for newcomers, with flags for model selection, verbosity, and backend control
 - **Mirror ralph's conventions** — single bash script, `cmd_<name>` functions, similar flag style, same installation layout pattern
 - **Warn outside containers** — prints a safety warning when `--dangerously-skip-permissions` is used outside a devcontainer (like ralph does)
 
-## Target Audience
+## 3. Target Audience
 
 Mixed teams: some developers familiar with Claude Code internals, others encountering it for the first time. The CLI abstracts away workspace setup, model flags, and permission flags behind simple commands, but exposes them as options for those who need control.
 
-## Repository
+## 4. Repository
 
 Lives in the `reveng` repo. The repo gains:
 
@@ -29,7 +39,7 @@ reveng/
 │   ├── Dockerfile
 │   └── devcontainer.json
 ├── specs/
-│   └── reveng-cli.md         # This spec
+│   └── 001-reveng-cli.md     # This spec
 ├── skills/
 ├── agents/
 ├── hooks/
@@ -38,7 +48,7 @@ reveng/
 └── README.md
 ```
 
-## Installation
+## 5. Installation
 
 ### Layout
 
@@ -77,7 +87,7 @@ rm ~/.local/bin/reveng
 rm -rf ~/.config/reveng
 ```
 
-## Commands
+## 6. Commands
 
 ### `reveng curate`
 
@@ -277,7 +287,7 @@ reveng 0.2.0
 
 Prints usage information.
 
-## Global Options
+## 7. Global Options
 
 These flags are accepted by all commands that invoke Claude:
 
@@ -288,7 +298,7 @@ These flags are accepted by all commands that invoke Claude:
 | `--dry-run` | off | Print what would be executed without running |
 | `-h, --help` | | Show help |
 
-## Invocation Mechanism
+## 8. Invocation Mechanism
 
 Each command shells out to Claude Code in headless mode, passing a natural-language prompt that asks Claude to run the relevant agent. We do **not** use slash-command invocation (`/agent-name`) — the agent is named in plain English so the CLI's behaviour stays identical to interactive use. Users get the same result whether they run `reveng curate` or paste the prompt into a `claude` session by hand.
 
@@ -323,7 +333,7 @@ When `DEVCONTAINER` is not set to `true`, the CLI prints a warning to stderr (mi
 ⚠️  For safer execution, use a devcontainer or container sandbox.
 ```
 
-## Script Structure
+## 9. Script Structure
 
 The CLI is a single bash script following ralph's conventions:
 
@@ -368,7 +378,7 @@ case "${1:-}" in
 esac
 ```
 
-## Prerequisite Validation
+## 10. Prerequisite Validation
 
 Commands that depend on prior stages validate inputs before invoking Claude:
 
@@ -385,7 +395,7 @@ Error: no curated content found.
 Run 'reveng curate' first to prepare screenshots and transcripts.
 ```
 
-## Output Parsing
+## 11. Output Parsing
 
 Claude's `--output-format stream-json` output is parsed with jq (same filter as ralph's claude backend):
 
@@ -395,7 +405,7 @@ jq -r 'select(.type == "result") | .result // empty'
 
 The final result text is printed to stdout. In `--verbose` mode, the full stream-json output is also printed to stderr.
 
-## Relationship to ralph
+## 12. Relationship to ralph
 
 | Concern | ralph | reveng |
 |---------|-------|--------|
@@ -408,13 +418,13 @@ The final result text is printed to stdout. In `--verbose` mode, the full stream
 | Script style | Single bash script, `cmd_*` functions | Same |
 | Flag conventions | `-m`, `-v`, `--dry-run`, `-h` | Same |
 
-## Out of Scope
+## 13. Out of Scope
 
 - **Pipeline orchestration**: No `reveng run` command that chains all stages. Users run commands individually and inspect outputs between stages.
 - **Re-engineering commands**: No wrapping of ralph. The two CLIs are independent.
 - **Interactive mode**: All commands run headlessly. For interactive use, `cd` into a reveng workspace (one that has been `reveng init`-ialised) and run `claude` directly — agents and skills are discovered from `.claude/`.
 
-## Open Questions
+## 14. Open Questions
 
 1. **Should the CLI capture and store Claude session logs?** Useful for debugging but adds complexity. Could write to `.reveng/logs/`.
     Answer: No, but errors should be surfaced up the the user appropriately if hit.

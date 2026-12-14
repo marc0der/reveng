@@ -1,16 +1,28 @@
+---
+id: "002"
+created: 2026-05-22
+area: ["init", "runner", "sandbox", "install"]
+amends: ["001"]
+---
+
 # Workspace Distribution — Specification
 
-## Overview
+Amends `specs/001-reveng-cli.md`. Agents and skills move from a plugin directory loaded with
+`--plugin-dir` to a per-workspace copy under `.claude/`. This spec replaces the parts of
+sections 5 (Installation), 6 (`reveng init` and `reveng sandbox`) and 8 (Invocation Mechanism)
+of spec 001 that describe the plugin-directory model.
+
+## 1. Overview
 
 A redesign of how reveng's agents and skills reach the project being analysed. Today they live in `~/.config/reveng/plugin/` and are loaded into Claude Code via the `--plugin-dir` flag at every invocation. This proposal shifts to a per-workspace copy model: `reveng init` populates `$PWD/.claude/agents/` and `$PWD/.claude/skills/` directly, and the runner relies on Claude Code's built-in discovery of project-level `.claude/`.
 
-## Motivation
+## 2. Motivation
 
 The current model is functional but opaque. The agents and skills that reveng installs are hidden under `~/.config/reveng/plugin/` — invisible to anyone reading the workspace, and tied to a CLI-specific flag (`--plugin-dir`) that no one inspecting the project would discover. Discoverability is the primary driver: when a developer opens a reveng workspace in their editor or runs `ls -la`, the available agents and skills should be visible alongside the rest of the workspace contents.
 
 User-level installation (`~/.claude/agents/`) was considered and rejected: reveng's agents should appear *only* when working on a reveng workspace, not in every Claude Code session a developer runs.
 
-## Design
+## 3. Design
 
 ### `reveng init`
 
@@ -66,7 +78,7 @@ The reveng binary mount stays — that's a separate concern and still required.
 
 `install.sh` continues to populate `~/.config/reveng/plugin/{agents,skills}/`. That directory is read by `reveng init` and no longer read by the runner. The path could be renamed (e.g. `~/.local/share/reveng/`) for clarity since it is no longer a "plugin" in the Claude Code sense, but this is cosmetic and out of scope here.
 
-## What this replaces
+## 4. What this replaces
 
 | Before | After |
 |--------|-------|
@@ -75,24 +87,24 @@ The reveng binary mount stays — that's a separate concern and still required.
 | Plugin reachable from any directory the runner is invoked in | Requires `reveng init` to have run in the current workspace |
 | Devcontainer bind-mounts `~/.config/reveng` | Devcontainer relies on workspace mount alone |
 
-## Trade-offs
+## 5. Trade-offs
 
 - **Discoverability gained** — primary objective, achieved.
 - **Updates require re-running `reveng init`** — accepted. Local edits to copied agents are not preserved across re-init; users wanting persistent local tweaks must manage that themselves.
 - **Conflict on re-init is silent (warning only)** — accepted. Skipping is the safest default; users can force a refresh by deleting `.claude/` and re-running init.
 - **Workspace requires init before any reveng command runs** — accepted. The runner's precondition check makes this failure obvious.
 
-## Out of scope
+## 6. Out of scope
 
 - Renaming `~/.config/reveng/plugin/` to a non-plugin path.
 - Any change to the `.claude-plugin/` directory shipped in the source repo (still used by Claude Code marketplace tooling if ever published).
 - A `reveng update` command to refresh `.claude/` in an existing workspace. Users currently re-run `reveng init` (and accept the skip-conflicts behaviour). If this becomes painful, revisit.
 
-## Implementation order
+## 7. Implementation order
 
 1. Write the static workspace CLAUDE.md content (ships in repo, copied by init).
 2. Update `cmd_init` in the `reveng` script to perform the copies and write `.gitignore` entries with the skip-on-conflict policy.
 3. Add the precondition check to `run_claude` (or each `cmd_*` that invokes it).
 4. Remove `--plugin-dir` from the runner's `claude` invocation.
 5. Verify Claude Code inside the devcontainer discovers `/workspace/.claude/`. If yes, remove the `~/.config/reveng` mount from `cmd_sandbox`.
-6. Update README and the `reveng-cli.md` spec to reflect the new model.
+6. Update README and `specs/001-reveng-cli.md` to reflect the new model.
