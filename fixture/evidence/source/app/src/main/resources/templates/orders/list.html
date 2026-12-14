@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en-GB" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <title>Brightwater Orders - Purchase orders</title>
+</head>
+<body>
+  <header>
+    <h1>Purchase orders</h1>
+    <nav>
+      <a th:href="@{/orders}">Orders</a>
+      <a th:href="@{/approvals}">Approval queue</a>
+    </nav>
+  </header>
+  <main>
+    <form th:action="@{/orders}" method="get">
+      <label for="status">Status</label>
+      <select id="status" name="status">
+        <option value="" th:selected="${status == ''}">All</option>
+        <option value="DRAFT" th:selected="${status == 'DRAFT'}">Draft</option>
+        <option value="SUBMITTED" th:selected="${status == 'SUBMITTED'}">Submitted</option>
+        <option value="APPROVED" th:selected="${status == 'APPROVED'}">Approved</option>
+        <option value="REJECTED" th:selected="${status == 'REJECTED'}">Rejected</option>
+      </select>
+      <button type="submit">Filter</button>
+    </form>
+    <table>
+      <thead>
+        <tr><th>Order</th><th>Supplier</th><th>Requested by</th><th>Total (GBP)</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        <tr th:each="order : ${orders}">
+          <td><a th:href="@{/orders/{id}(id=${order.id})}" th:text="${order.orderNumber}">PO-1001</a></td>
+          <td th:text="${order.supplierName}">Supplier</td>
+          <td th:text="${order.requestedBy}">Requester</td>
+          <td th:text="${#numbers.formatDecimal(order.totalAmount, 1, 'COMMA', 2, 'POINT')}">0.00</td>
+          <td th:text="${order.status}">DRAFT</td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>

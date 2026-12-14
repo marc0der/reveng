@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en-GB" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <title th:text="'Brightwater Orders - Order ' + ${order.orderNumber}">Brightwater Orders - Order</title>
+</head>
+<body>
+  <header>
+    <h1 th:text="'Order ' + ${order.orderNumber}">Order PO-1002</h1>
+    <p>Status: <strong th:text="${order.status}">SUBMITTED</strong></p>
+  </header>
+  <main>
+    <dl>
+      <dt>Supplier</dt><dd th:text="${order.supplierName}">Supplier</dd>
+      <dt>Requested by</dt><dd th:text="${order.requestedBy}">Requester</dd>
+      <dt>Cost centre</dt><dd th:text="${order.costCentre}">CC-000</dd>
+    </dl>
+    <table>
+      <thead>
+        <tr><th>Line</th><th>Description</th><th>Quantity</th><th>Unit price (GBP)</th><th>Line total (GBP)</th></tr>
+      </thead>
+      <tbody>
+        <tr th:each="line : ${order.lines}">
+          <td th:text="${line.lineNumber}">1</td>
+          <td th:text="${line.description}">Description</td>
+          <td th:text="${line.quantity}">1</td>
+          <td th:text="${#numbers.formatDecimal(line.unitPrice, 1, 'COMMA', 2, 'POINT')}">0.00</td>
+          <td th:text="${#numbers.formatDecimal(line.lineTotal, 1, 'COMMA', 2, 'POINT')}">0.00</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>Order total: <strong th:text="${#numbers.formatDecimal(order.totalAmount, 1, 'COMMA', 2, 'POINT')} + ' GBP'">0.00 GBP</strong></p>
+    <h2>Approvals</h2>
+    <table>
+      <thead>
+        <tr><th>Approver</th><th>Level</th><th>Decision</th><th>Decided at</th></tr>
+      </thead>
+      <tbody>
+        <tr th:each="approval : ${order.approvals}">
+          <td th:text="${approval.approver}">Approver</td>
+          <td th:text="${approval.approvalLevel}">FIRST</td>
+          <td th:text="${approval.decision}">APPROVED</td>
+          <td th:text="${#temporals.format(approval.decidedAt, 'yyyy-MM-dd HH:mm')}">2026-01-01 09:00</td>
+        </tr>
+      </tbody>
+    </table>
+    <form th:action="@{/orders/{id}/submit(id=${order.id})}" method="post">
+      <button type="submit" th:disabled="${order.status != 'DRAFT'}">Submit for approval</button>
+    </form>
+    <a th:href="@{/orders}">Back to orders</a>
+  </main>
+</body>
+</html>
