@@ -99,4 +99,32 @@ describe("checkPackage", () => {
       "skills/reveng-doctor/SKILL.md: name reveng-other differs from directory reveng-doctor",
     ]);
   });
+
+  test("names a workflow that does not parse", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => `${text}\n)`);
+    assert.deepEqual(checkPackage(copy), [
+      "workflows/reveng-doctor.js: does not parse as an async function body",
+    ]);
+  });
+
+  test("names a workflow that contains async", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => `// async is banned\n${text}`);
+    assert.deepEqual(checkPackage(copy), ["workflows/reveng-doctor.js: contains async"]);
+  });
+
+  test("names a workflow that contains a dynamic import", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => `${text}\nimport("node:fs");\n`);
+    assert.deepEqual(checkPackage(copy), ["workflows/reveng-doctor.js: contains import("]);
+  });
+
+  test("names a runs.run key that does not match the pattern", () => {
+    const copy = copyPackage();
+    rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace('"doctor"', '"bad key"'));
+    assert.deepEqual(checkPackage(copy), [
+      "workflows/reveng-doctor.js: runs.run key bad key does not match",
+    ]);
+  });
 });
