@@ -1,7 +1,7 @@
 # Prompt rules
 
-For every agent, skill and template under `agents/`, `skills/` and `templates/`, and for the
-documentation in this repository.
+For every agent, skill, workflow and template under `agents/`, `skills/`, `workflows/` and
+`templates/`, and for the documentation in this repository.
 
 ## RULE-001: British English
 
