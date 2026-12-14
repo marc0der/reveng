@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 
 const doctorScript = fileURLToPath(new URL("../scripts/doctor.mjs", import.meta.url));
 
-function runDoctor(request) {
-  const result = spawnSync(process.execPath, [doctorScript], {
+function runDoctor(request, nodeArgs = []) {
+  const result = spawnSync(process.execPath, [...nodeArgs, doctorScript], {
     input: JSON.stringify(request),
     encoding: "utf8",
   });
@@ -34,7 +34,7 @@ describe("doctor package check", () => {
   test("reports the manifest version as ok", () => {
     const packageRoot = mkdtempSync(join(dir, "ok-"));
     writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ version: "9.8.7" }));
-    const { status, output } = runDoctor({ packageRoot });
+    const { status, output } = runDoctor({ packageRoot, scripts: packageRoot });
     assert.equal(status, 0);
     assert.deepEqual(checkNamed(output, "package"), {
       name: "package",
@@ -63,6 +63,61 @@ describe("doctor package check", () => {
     const packageRoot = mkdtempSync(join(dir, "blocked-"));
     const { status, output } = runDoctor({ packageRoot });
     assert.equal(status, 0);
+    assert.equal(output.verdict, "blocked");
+  });
+});
+
+describe("doctor node and scripts checks", () => {
+  let dir;
+
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
+  });
+
+  after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("reports the running Node version as ok", () => {
+    const { output } = runDoctor({ packageRoot: dir, scripts: dir });
+    assert.deepEqual(checkNamed(output, "node"), {
+      name: "node",
+      status: "ok",
+      detail: process.version,
+    });
+  });
+
+  test("fails below Node 22 and blocks the verdict", () => {
+    const preload = join(dir, "old-node.cjs");
+    writeFileSync(
+      preload,
+      'Object.defineProperty(process, "version", { value: "v21.7.0" });\n',
+    );
+    const { status, output } = runDoctor({ packageRoot: dir, scripts: dir }, ["--require", preload]);
+    assert.equal(status, 0);
+    assert.deepEqual(checkNamed(output, "node"), {
+      name: "node",
+      status: "fail",
+      detail: "v21.7.0",
+    });
+    assert.equal(output.verdict, "blocked");
+  });
+
+  test("reports a listable scripts directory as ok with its path", () => {
+    const { output } = runDoctor({ packageRoot: dir, scripts: dir });
+    assert.deepEqual(checkNamed(output, "scripts"), {
+      name: "scripts",
+      status: "ok",
+      detail: dir,
+    });
+  });
+
+  test("fails when the scripts directory does not exist", () => {
+    const { status, output } = runDoctor({ packageRoot: dir, scripts: join(dir, "absent") });
+    const check = checkNamed(output, "scripts");
+    assert.equal(status, 0);
+    assert.equal(check.status, "fail");
+    assert.match(check.detail, /absent/);
     assert.equal(output.verdict, "blocked");
   });
 });
