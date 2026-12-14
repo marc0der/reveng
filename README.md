@@ -29,7 +29,8 @@ them as a Bash CLI. The CLI ended at `v0.2.1`.
 - Node 22 or later on `PATH`
 
 The versions are the ones in `reveng.testedWith` in `package.json`, which the package was last
-smoke-tested with.
+smoke-tested with. Until the first smoke run of the package, they are the versions that the spikes
+used.
 
 ## Install
 
