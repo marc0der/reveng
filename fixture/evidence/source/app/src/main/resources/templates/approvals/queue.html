@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en-GB" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <title>Brightwater Orders - Approval queue</title>
+</head>
+<body>
+  <header>
+    <h1>Approval queue</h1>
+    <p>Signed in as <span th:text="${approver}">Approver</span> (Approver)</p>
+  </header>
+  <main>
+    <table>
+      <thead>
+        <tr><th>Order</th><th>Total (GBP)</th><th>Required approvals</th><th>Received</th><th>Action</th></tr>
+      </thead>
+      <tbody>
+        <tr th:each="order : ${orders}">
+          <td><a th:href="@{/orders/{id}(id=${order.id})}" th:text="${order.orderNumber}">PO-1002</a></td>
+          <td th:text="${#numbers.formatDecimal(order.totalAmount, 1, 'COMMA', 2, 'POINT')}">0.00</td>
+          <td th:text="${@approvalService.requiredApprovals(order)}">1</td>
+          <td th:text="${#lists.size(order.approvals)}">0</td>
+          <td>
+            <form th:action="@{/approvals/{id}(id=${order.id})}" method="post">
+              <input type="text" name="comment" placeholder="Comment">
+              <button type="submit" name="decision" value="APPROVED">Approve</button>
+              <button type="submit" name="decision" value="REJECTED">Reject</button>
+            </form>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </main>
+</body>
+</html>
