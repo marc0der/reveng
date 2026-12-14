@@ -53,7 +53,9 @@ Without a skeleton, the first feature spec would have to invent all five at once
 - `"pi": { "skills": ["./skills"], "subagents": { "agents": ["./agents"] } }`. It declares no
   extensions, prompts or themes.
 - `"reveng": { "testedWith": { "pi": "<version>", "pi-subagents": "<version>" } }` records
-  the versions the package was last smoke-tested with.
+  the versions the package was last smoke-tested with. Until the first smoke run of the
+  package, it holds the versions that spikes S1 to S5 used: pi `1.7.0` and pi-subagents
+  `0.87.0`. That smoke run confirms or replaces them.
 - In a workspace, `pi install -l <path to reveng>` makes the package's skills and agents available when pi-subagents is installed (`pi install npm:pi-subagents`) and Node 22 or later is on PATH. `pi list` then shows reveng under "Project packages".
 
 ### 3.2 `reveng-step`
@@ -91,13 +93,15 @@ Without a skeleton, the first feature spec would have to invent all five at once
   - `pi-subagents`: the `version` in the `package.json` of the copy that pi installed for
     the scope whose settings declare `npm:pi-subagents`. The doctor checks the workspace's
     `.pi/settings.json` first, then `~/.pi/agent/settings.json`; the user-scope copy is under
-    `~/.pi/agent/npm/node_modules/`. A version that cannot be found is a `warn` with detail
+    `~/.pi/agent/npm/node_modules/` and the project-scope copy under the workspace's
+    `.pi/npm/node_modules/`. The request can name the user agent directory; without one, the
+    doctor uses `~/.pi/agent`. A version that cannot be found is a `warn` with detail
     `unknown`. A difference from `testedWith` is a `warn`, not a
     `fail` (ADR 0004 makes the audit fail closed on its own).
   - `node`: the Node version running the script.
   - `scripts`: the scripts directory exists and is readable.
-  - `workspace`: the workspace path, and whether it is a Git repository. A non-Git workspace
-    is a `warn`.
+  - `workspace`: the workspace path, and whether it is a Git repository. A workspace is a Git
+    repository when it holds `.git`. A non-Git workspace is a `warn`.
 
   `package` is `fail` when `package.json` cannot be read. `node` is `fail` below Node 22,
   and `ok` otherwise. `scripts` is `fail` when the directory cannot be listed. The verdict is
