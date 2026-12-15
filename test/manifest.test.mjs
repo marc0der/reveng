@@ -813,7 +813,10 @@ describe("manifest unread kind warning", () => {
     const evidence = { transcripts: { paths: ["t/"] } };
     const output = withEvidence(evidence, { ...NO_LENS_READS, domain: ["transcripts"] });
     assert.equal(output.lenses.domain.ready, false);
-    assert.deepEqual(output.warnings, []);
+    assert.equal(
+      output.warnings.some((warning) => warning.message === UNREAD),
+      false,
+    );
   });
 
   test("warns about every kind when every lens has an empty list", () => {
@@ -1628,5 +1631,145 @@ describe("manifest standards files", () => {
 
   test("makes every lens not ready when a standards file is missing", () => {
     assertEveryLensNotReady(placementOutput({}, { standards: ["house/std.md"] }));
+  });
+});
+
+describe("manifest unprepared evidence warning", () => {
+  const KINDS_PREPARED_FIRST = ["screenshots", "transcripts"];
+
+  function unpreparedOutput(files, kind, lists) {
+    return manifestOutput(files, {
+      evidence: { [kind]: lists },
+      lenses: { ...NO_LENS_READS, domain: [kind] },
+    });
+  }
+
+  function unpreparedWarning(kind, rawText, preparedText) {
+    const message = `paths select ${rawText} but prepared selects ${preparedText}`;
+    return { field: `evidence.${kind}`, message };
+  }
+
+  function filesIn(directory, ...names) {
+    return Object.fromEntries(names.map((name) => [`${directory}/${name}`, "x"]));
+  }
+
+  for (const kind of KINDS_PREPARED_FIRST) {
+    const raw = { ...filesIn("raw", "a", "b", "c") };
+    const lists = { paths: ["raw/"], prepared: ["ready/"] };
+
+    test(`warns under ${kind} for 3 raw and 1 prepared file with both counts`, () => {
+      const output = unpreparedOutput({ ...raw, ...filesIn("ready", "a") }, kind, lists);
+      assert.deepEqual(output.warnings, [unpreparedWarning(kind, "3 files", "1 file")]);
+      assert.deepEqual(output.errors, []);
+      assert.equal(output.valid, true);
+    });
+
+    test(`warns under ${kind} when the kind has no prepared entry`, () => {
+      const output = unpreparedOutput(raw, kind, { paths: ["raw/"] });
+      assert.deepEqual(output.warnings, [unpreparedWarning(kind, "3 files", "0 files")]);
+    });
+
+    test(`warns under ${kind} for one raw file and no prepared file`, () => {
+      const output = unpreparedOutput(filesIn("raw", "a"), kind, { paths: ["raw/"] });
+      assert.deepEqual(output.warnings, [unpreparedWarning(kind, "1 file", "0 files")]);
+    });
+
+    test(`gives no warning for ${kind} when the counts are equal`, () => {
+      const output = unpreparedOutput({ ...raw, ...filesIn("ready", "a", "b", "c") }, kind, lists);
+      assert.deepEqual(output.warnings, []);
+    });
+
+    test(`gives no warning for ${kind} when prepared holds more files than paths`, () => {
+      const files = { ...raw, ...filesIn("ready", "a", "b", "c", "d") };
+      assert.deepEqual(unpreparedOutput(files, kind, lists).warnings, []);
+    });
+
+    test(`gives no warning for ${kind} that has only prepared entries`, () => {
+      const output = unpreparedOutput(filesIn("ready", "a"), kind, { prepared: ["ready/"] });
+      assert.deepEqual(output.warnings, []);
+    });
+
+    test(`counts the files of every ${kind} entry together`, () => {
+      const files = {
+        ...filesIn("one", "a"),
+        ...filesIn("two", "a", "b"),
+        ...filesIn("ready", "a", "b"),
+      };
+      const lists = { paths: ["one/", "two/"], prepared: ["ready/"] };
+      const output = unpreparedOutput(files, kind, lists);
+      assert.deepEqual(output.warnings, [unpreparedWarning(kind, "3 files", "2 files")]);
+    });
+
+    test(`counts a ${kind} file that two paths entries select once`, () => {
+      const files = { ...filesIn("raw", "a"), ...filesIn("ready", "a") };
+      const lists = { paths: ["raw/", "raw/a", "raw/*"], prepared: ["ready/"] };
+      assert.deepEqual(unpreparedOutput(files, kind, lists).warnings, []);
+    });
+
+    test(`counts a ${kind} file once when two links name it`, () => {
+      const files = {
+        ...filesIn("raw", "a"),
+        "raw/l": { linkTo: "a" },
+        ...filesIn("ready", "a"),
+      };
+      const lists = { paths: ["raw/a", "raw/l"], prepared: ["ready/"] };
+      assert.deepEqual(unpreparedOutput(files, kind, lists).warnings, []);
+    });
+
+    test(`counts a ${kind} prepared file that two prepared entries select once`, () => {
+      const files = { ...filesIn("raw", "a", "b"), ...filesIn("ready", "a", "b") };
+      const lists = { paths: ["raw/"], prepared: ["ready/a", "ready/a"] };
+      assert.deepEqual(unpreparedOutput(files, kind, lists).warnings, [
+        unpreparedWarning(kind, "2 files", "1 file"),
+      ]);
+    });
+
+    test(`keeps the lens states of ${kind} when it warns`, () => {
+      const output = unpreparedOutput({ ...raw, ...filesIn("ready", "a") }, kind, lists);
+      assert.deepEqual(output.lenses.domain, { ready: true, reason: `reads ${kind}` });
+    });
+  }
+
+  for (const kind of ["documentation", "application-source", "database-source"]) {
+    test(`gives no warning for ${kind} with more paths files than prepared files`, () => {
+      const files = { ...filesIn("raw", "a", "b", "c"), ...filesIn("ready", "a") };
+      const output = unpreparedOutput(files, kind, { paths: ["raw/"], prepared: ["ready/"] });
+      assert.deepEqual(output.warnings, []);
+    });
+  }
+
+  test("warns for each kind in the order of evidence", () => {
+    const evidence = {
+      transcripts: { paths: ["t/"] },
+      documentation: { paths: ["d/"] },
+      screenshots: { paths: ["s/"] },
+    };
+    const files = { ...filesIn("t", "a"), ...filesIn("d", "a"), ...filesIn("s", "a") };
+    const lenses = { ...NO_LENS_READS, domain: ["transcripts", "documentation", "screenshots"] };
+    const output = manifestOutput(files, { evidence, lenses });
+    assert.deepEqual(
+      output.warnings.map((warning) => warning.field),
+      ["evidence.transcripts", "evidence.screenshots"],
+    );
+  });
+
+  test("lists the unread kind warnings before the count warnings", () => {
+    const evidence = { documentation: { paths: ["d/"] }, transcripts: { paths: ["t/"] } };
+    const lenses = { ...NO_LENS_READS, domain: ["transcripts"] };
+    const files = { ...filesIn("d", "a"), ...filesIn("t", "a") };
+    const output = manifestOutput(files, { evidence, lenses });
+    assert.deepEqual(output.warnings, [
+      { field: "evidence.documentation", message: "no lens reads this kind" },
+      unpreparedWarning("transcripts", "1 file", "0 files"),
+    ]);
+  });
+
+  test("gives no count warning for a manifest with errors", () => {
+    const files = { ...filesIn("raw", "a", "b", "c"), ...filesIn("ready", "a") };
+    const evidence = { transcripts: { paths: ["raw/"], prepared: ["ready/"] } };
+    const lenses = { ...NO_LENS_READS, domain: ["transcripts"] };
+    const output = manifestOutput(files, { evidence, lenses, extra: 1 });
+    assert.equal(output.valid, false);
+    assert.deepEqual(output.warnings, []);
   });
 });
