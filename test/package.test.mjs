@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkPackage } from "./lib/check-package.mjs";
@@ -304,6 +304,88 @@ describe("checkPackage", () => {
     test("names an import of a script that does not parse only as a parse failure", () => {
       const copy = copyWithScript('import pad from "left-pad";\nexport const = ;\n');
       assert.deepEqual(checkPackage(copy), ["scripts/probe.mjs: does not parse as an ES module"]);
+    });
+  });
+
+  describe("extension load-time imports", () => {
+    function copyWithExtensionFile(source, file = "extensions/probe.js") {
+      const copy = copyPackage();
+      mkdirSync(dirname(join(copy, file)), { recursive: true });
+      writeFileSync(join(copy, file), source);
+      return copy;
+    }
+
+    const atLoadTime = (file, name) => `${file}: imports ${name} at load time`;
+
+    test("names an extension file that imports yaml", () => {
+      const copy = copyWithExtensionFile('import { parse } from "yaml";\n');
+      assert.deepEqual(checkPackage(copy), [atLoadTime("extensions/probe.js", "yaml")]);
+    });
+
+    for (const [label, source] of [
+      ["a single-quoted import", "import { parse } from 'yaml';\n"],
+      ["a side-effect import", 'import "yaml";\n'],
+      ["a namespace import", 'import * as yaml from "yaml";\n'],
+      ["a named re-export", 'export { parse } from "yaml";\n'],
+      ["a subpath import", 'import { isMap } from "yaml/util";\n'],
+    ]) {
+      test(`names yaml in ${label}`, () => {
+        const copy = copyWithExtensionFile(source);
+        assert.deepEqual(checkPackage(copy), [atLoadTime("extensions/probe.js", "yaml")]);
+      });
+    }
+
+    test("names a package once for two static imports", () => {
+      const copy = copyWithExtensionFile('import { parse } from "yaml";\nimport { isMap } from "yaml/util";\n');
+      assert.deepEqual(checkPackage(copy), [atLoadTime("extensions/probe.js", "yaml")]);
+    });
+
+    test("names the file below extensions that imports yaml", () => {
+      const copy = copyWithExtensionFile('import { parse } from "yaml";\n', "extensions/lib/probe.js");
+      assert.deepEqual(checkPackage(copy), [atLoadTime("extensions/lib/probe.js", "yaml")]);
+    });
+
+    test("names every extension file that imports yaml, in file order", () => {
+      const copy = copyWithExtensionFile('import { parse } from "yaml";\n', "extensions/b.js");
+      writeFileSync(join(copy, "extensions/a.js"), 'import { parse } from "yaml";\n');
+      assert.deepEqual(checkPackage(copy), [
+        atLoadTime("extensions/a.js", "yaml"),
+        atLoadTime("extensions/b.js", "yaml"),
+      ]);
+    });
+
+    test("names a scoped dependency by its scope", () => {
+      const copy = copyWithExtensionFile('import tool from "@scope/tool/sub/path.js";\n');
+      rewrite(copy, "package.json", (text) => {
+        const manifest = JSON.parse(text);
+        manifest.dependencies["@scope/tool"] = "1.0.0";
+        return JSON.stringify(manifest);
+      });
+      assert.deepEqual(checkPackage(copy), [atLoadTime("extensions/probe.js", "@scope/tool")]);
+    });
+
+    test("accepts a dynamic import of a dependency", () => {
+      const copy = copyWithExtensionFile('export const load = () => import("yaml");\n');
+      assert.deepEqual(checkPackage(copy), []);
+    });
+
+    test("accepts relative and built-in static imports", () => {
+      const source = 'import { join } from "node:path";\nimport { findGitRoot } from "./paths.js";\n';
+      assert.deepEqual(checkPackage(copyWithExtensionFile(source)), []);
+    });
+
+    test("accepts a static import of a package that is not a dependency", () => {
+      assert.deepEqual(checkPackage(copyWithExtensionFile('import pad from "left-pad";\n')), []);
+    });
+
+    test("ignores a static import written in a comment", () => {
+      assert.deepEqual(checkPackage(copyWithExtensionFile('// import { parse } from "yaml";\n')), []);
+    });
+
+    test("ignores a script that imports yaml", () => {
+      const copy = copyPackage();
+      writeFileSync(join(copy, "scripts/probe.mjs"), 'import { parse } from "yaml";\n');
+      assert.deepEqual(checkPackage(copy), []);
     });
   });
 

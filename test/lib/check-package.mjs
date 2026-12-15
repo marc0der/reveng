@@ -130,11 +130,15 @@ function packageName(specifier) {
   return segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
 }
 
-function importedPackages(source) {
-  const names = [...staticImports(source), ...dynamicImports(source)]
+function packageNames(specifiers) {
+  const names = specifiers
     .filter((specifier) => !RELATIVE_OR_ABSOLUTE_PATH.test(specifier) && !isBuiltin(specifier))
     .map(packageName);
   return [...new Set(names)];
+}
+
+function importedPackages(source) {
+  return packageNames([...staticImports(source), ...dynamicImports(source)]);
 }
 
 function checkScripts(root, dependencies) {
@@ -147,6 +151,14 @@ function checkScripts(root, dependencies) {
       .filter((name) => !dependencies.includes(name))
       .map((name) => `${file}: imports ${name}, which is not in dependencies`);
   });
+}
+
+function checkExtensionImports(root, dependencies) {
+  return listFilesRecursive(root, "extensions", (name) => SCRIPT_FILE.test(name)).flatMap((file) =>
+    packageNames(staticImports(readFileSync(join(root, file), "utf8")))
+      .filter((name) => dependencies.includes(name))
+      .map((name) => `${file}: imports ${name} at load time`),
+  );
 }
 
 function resourceFiles(root) {
@@ -193,11 +205,13 @@ function checkWorkflowReferences(root) {
 
 export function checkPackage(root) {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const dependencies = Object.keys(manifest.dependencies ?? {});
   return [
     ...checkDeclaredPaths(root, manifest),
     ...resourceFiles(root).flatMap((resource) => checkFrontmatter(root, resource)),
     ...checkWorkflows(root),
-    ...checkScripts(root, Object.keys(manifest.dependencies ?? {})),
+    ...checkScripts(root, dependencies),
+    ...checkExtensionImports(root, dependencies),
     ...checkWorkflowReferences(root),
   ];
 }
