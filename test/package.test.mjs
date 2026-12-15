@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { checkPackage } from "./lib/check-package.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-const packageEntries = ["package.json", "skills", "agents", "workflows", "scripts", "templates"];
+const packageEntries = ["package.json", "extensions", "skills", "agents", "workflows", "scripts", "templates"];
 const copies = [];
 
 after(() => {
@@ -49,6 +49,31 @@ describe("checkPackage", () => {
     const copy = copyPackage();
     rmSync(join(copy, "agents"), { recursive: true });
     assert.ok(checkPackage(copy).includes("missing path ./agents"));
+  });
+
+  test("names a missing extension entry", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "extensions"), { recursive: true });
+    assert.deepEqual(checkPackage(copy), ["missing path ./extensions/index.js"]);
+  });
+
+  test("names a missing extension entry beside present extension modules", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "extensions/index.js"));
+    assert.deepEqual(checkPackage(copy), ["missing path ./extensions/index.js"]);
+  });
+
+  test("names every missing declared path in one run", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "extensions"), { recursive: true });
+    rmSync(join(copy, "skills"), { recursive: true });
+    assert.deepEqual(checkPackage(copy), ["missing path ./extensions/index.js", "missing path ./skills"]);
+  });
+
+  test("declares the extension entry and the ES module type", () => {
+    const manifest = JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8"));
+    assert.deepEqual(manifest.pi.extensions, ["./extensions/index.js"]);
+    assert.equal(manifest.type, "module");
   });
 
   test("names a skill without frontmatter", () => {

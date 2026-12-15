@@ -28,6 +28,7 @@ function workflowFiles(root) {
 
 function checkDeclaredPaths(root, manifest) {
   const declared = [
+    ...(manifest.pi?.extensions ?? []),
     ...(manifest.pi?.skills ?? []),
     ...(manifest.pi?.subagents?.agents ?? []),
   ];
