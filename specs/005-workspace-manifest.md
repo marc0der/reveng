@@ -1,0 +1,309 @@
+---
+id: "005"
+created: 2026-12-15
+area: ["package", "init", "skills", "workflows", "workspace", "docs"]
+amends: ["004"]
+---
+
+# Workspace Manifest and Launcher — Specification
+
+Amends `specs/004-pi-package-skeleton.md`. This spec replaces:
+
+- in section 2, the `reveng-doctor` bullet and the rule that Verify needs no npm dependencies;
+- in section 3.1, the rules "no `dependencies`" and "declares no extensions";
+- section 3.3 (`reveng-doctor`);
+- in section 3.4, the rule that a workflow's first comment names its trigger skill;
+- in section 3.6, the check that a skill names an existing workflow;
+- in section 4, the README text about `/skill:reveng-doctor`;
+- in section 5, the smoke run.
+
+After spec 004, the package has one trigger, the `/skill:reveng-doctor` skill. A model reads the
+skill and launches the doctor workflow. Reveng does not yet know where a workspace keeps its
+evidence. This spec adds:
+
+- `reveng.yaml`, a workspace manifest that says where each kind of evidence lives, what each
+  lens reads, which house standards apply, the focus and where outputs go;
+- a model-free validator for the manifest;
+- `/skill:reveng-init`, an interview that writes the manifest;
+- a pi extension with a shared launcher, so that a stage starts with a command and no model;
+- `/reveng-doctor` as the first command, in place of the doctor skill.
+
+The decisions behind it are in `docs/adr/0006-stage-triggers-are-extension-commands.md`, which
+replaces the launch step of `0002-skills-trigger-file-workflows.md`.
+
+## 1. Problem
+
+- Every later stage needs to know where the evidence is. Workspaces differ: the meta repo keeps
+  source in `sira-reference/`, screenshots in `screenshots/png/` and their mockups in
+  `screenshots/html/`. v0.2.1 forced one layout (`screenshots/`, `transcripts/`, `src/`), and
+  running it on the meta repo needed a reshaped copy of the repository.
+- A trigger skill depends on the model. In spike S4 the parent model did not follow the skill in
+  two of nine runs (ADR 0003, "Parent reliability"). Every launch also costs tokens.
+
+## 2. Rule
+
+- `reveng.yaml` at the workspace root is the only place where reveng reads the workspace layout.
+  The validator decides whether a manifest is valid. Every command and skill that reads the
+  manifest uses it.
+- The workspace root is the Git root of pi's working directory. Outside a Git repository, it is
+  the working directory itself.
+- A stage starts with an extension command. The command runs no model. It starts the stage's
+  file workflow, waits for it, and reports the result. Only `/skill:reveng-init` is a skill.
+- `/skill:reveng-init` writes only `reveng.proposed.yaml` and `reveng.yaml`. It never writes
+  `CLAUDE.md`, `AGENTS.md` or any other file.
+- The package may have npm `dependencies`. Verify is `npm ci && node --test`.
+
+## 3. Behaviour
+
+### 3.1 `reveng.yaml`
+
+A YAML document with these top-level keys. Any other key makes the manifest invalid.
+
+```yaml
+version: 1
+focus: >
+  Rule administration in SIRA. Batch rules and the rule engine are out of scope.
+standards:
+  - docs/standards/simplified-technical-english.md
+evidence:
+  screenshots:
+    paths: [screenshots/png/**/*.png]
+    prepared: [screenshots/html/**/*.html]
+  transcripts:
+    paths: [transcripts/*.vtt]
+    prepared: [transcripts/*_curated.txt]
+  documentation:
+    paths: [docs/synectics-documentation/wiki/**]
+  application-source:
+    paths: [sira-reference/sirawebsite/**, sira-reference/ruleconfigurationservice/**]
+  database-source:
+    paths: [sira-reference/SiraDatabase/**]
+lenses:
+  domain: [transcripts, documentation, screenshots]
+  interaction: [screenshots, transcripts, documentation]
+  application: [application-source]
+  database: [database-source, application-source]
+outputs:
+  analyses: reveng/analyses/
+  prd: reveng/PRD.md
+  features: reveng/features/
+```
+
+- `version` is `1`. It is required.
+- `focus` is optional text. It states the scope and the exclusions. Every agent of every stage
+  gets it.
+- `standards` is an optional list of files. Every agent of every stage reads them before it
+  writes.
+- `evidence` is required and names at least one kind. The kinds are exactly
+  `screenshots`, `transcripts`, `documentation`, `application-source` and `database-source`.
+  Each kind has:
+  - `paths`: the raw evidence;
+  - `prepared`: the prepared form of that evidence, such as HTML mockups of screenshots or
+    curated transcripts.
+
+  Both are lists of files, directories or globs. A kind needs at least one of the two. A
+  directory means every file below it.
+- `lenses` is required and has exactly the keys `domain`, `interaction`, `application` and
+  `database`. Each lists the evidence kinds that the lens reads. An empty list means the stage
+  skips that lens and records why.
+- A lens reads the `prepared` form of a kind when the kind has one, and its `paths` otherwise.
+  A lens never reads raw `screenshots` or raw `transcripts`.
+- `outputs` is required and has exactly the keys `analyses` (a directory), `prd` (a `.md` file)
+  and `features` (a directory). A directory value ends in `/`.
+
+The defaults that `/skill:reveng-init` proposes:
+
+- `lenses` as in the example above;
+- `outputs` as `reveng/analyses/`, `reveng/PRD.md` and `reveng/features/`.
+
+### 3.2 Validator
+
+- `scripts/manifest.mjs` follows the script contract of spec 004, section 3.4. Its request is
+  `{ "workspace": <absolute path>, "manifest": <path relative to the workspace> }`. The
+  `manifest` field defaults to `reveng.yaml`.
+- It prints one JSON object:
+  `{ "valid": <boolean>, "errors": [...], "warnings": [...], "lenses": {...} }`.
+  - Each error and warning has a `field` (a dotted path such as `evidence.transcripts.prepared`)
+    and a `message`.
+  - `lenses` has one entry per lens: `{ "ready": <boolean>, "reason": <text> }`.
+  - `valid` is true when `errors` is empty.
+- These are errors:
+  - the file is missing or is not a YAML mapping;
+  - a missing or unknown key, a wrong type, or a `version` other than `1`;
+  - an evidence kind outside the five;
+  - an absolute path, or a path that leaves the workspace;
+  - a `paths` or `prepared` entry that matches no file;
+  - a `standards` file that does not exist;
+  - a lens that names a kind that `evidence` does not define;
+  - an `outputs` path that matches an evidence entry, or a `prd` value that does not end in
+    `.md`.
+- A lens is not ready when it reads `screenshots` or `transcripts` and that kind has no
+  `prepared` entry. The reason names the kind and says that it must be prepared first. A lens
+  with an empty list is not ready, and the reason says that the manifest skips it. Neither case
+  is an error.
+- An evidence kind that no lens reads is a warning.
+- The validator reads only the manifest and file names. It never reads the content of an
+  evidence file.
+
+### 3.3 Extension and launcher
+
+- `package.json` declares `"extensions": ["./extensions"]` under `pi`. The extension loads
+  without a build step.
+- The extension finds its own package root, `workflows/` and `scripts/` from its own location.
+  It passes absolute paths to every workflow.
+- The launcher, shared by every stage command:
+  - starts a workflow through the pi-subagents RPC (`spawn` on `subagents:rpc:v1:request`,
+    ADR 0006). The request names the workflow by absolute path, with `cwd` set to the
+    workspace root and the stage's `args`;
+  - waits for the `subagent:async-complete` event that carries the run id from the `spawn`
+    reply, and returns the workflow's result;
+  - gives up after a time limit that each command sets, and then reports a `blocked` verdict
+    with a `timeout` check;
+  - leaves no timer or listener behind, so a print-mode run exits as soon as the command ends;
+  - cancels the model turn that the completion notice of its own run would start
+    (`before_agent_start`, ADR 0006). It never cancels a turn that anything else starts.
+- If pi-subagents does not answer a `ping`, the command reports
+  `pi-subagents is not installed` and starts nothing.
+- A command reports its result in two ways. In the TUI and RPC modes, it adds the result to the
+  session as a message that the model does not see. In print mode, it prints the result as one
+  line of JSON (in `--mode json`, pi puts that line on stderr).
+- A command asks no question. It reads everything it needs from its arguments and the manifest.
+
+### 3.4 `/reveng-doctor`
+
+- The extension registers the `reveng-doctor` command. `skills/reveng-doctor/` is deleted.
+- The command runs `workflows/reveng-doctor.js` through the launcher, with a time limit of
+  2 minutes. The workflow, its `args`, `reveng-step` and the checks of spec 004, section 3.3,
+  stay as they are, plus one check.
+- The new check is `manifest`. `scripts/doctor.mjs` runs the validator on the workspace's
+  `reveng.yaml`:
+  - no `reveng.yaml`: `warn`, detail `no reveng.yaml; run /skill:reveng-init`;
+  - not valid: `fail`, with the first three errors as the detail;
+  - valid, with any lens not ready: `warn`, naming those lenses;
+  - valid, with every lens ready: `ok`.
+- The verdict rule of spec 004 still holds: `blocked` when any check is `fail`.
+
+### 3.5 `/skill:reveng-init`
+
+- `skills/reveng-init/SKILL.md` sets `disable-model-invocation: true`. A user starts it with
+  `/skill:reveng-init`.
+- The skill:
+  1. Finds the workspace root. If `reveng.yaml` exists, it loads it as the starting point.
+  2. Explores the repository: the directory tree, file counts and sizes per directory and file
+     type, and the names of files. It may read a README or an agent guide as a hint, but it
+     treats the layout as the evidence. It reads no evidence file in full.
+  3. Proposes a manifest. It maps each folder it finds to an evidence kind, a `prepared` form
+     where one exists, the default `lenses` and `outputs`, and any files whose names look like
+     house standards. It makes no assumption about the stack or about documentation; it
+     proposes only what it finds.
+  4. Writes the proposal to `reveng.proposed.yaml`, and runs the validator on it.
+  5. Shows the user the proposal, any validator errors and warnings and, when `reveng.yaml`
+     exists, what changes. It asks the user to confirm or correct the mapping, and to state the
+     focus, the standards and the outputs.
+  6. Applies the user's corrections, writes `reveng.proposed.yaml` again and runs the validator
+     again.
+  7. When the user confirms and the validator reports `valid`, renames `reveng.proposed.yaml` to
+     `reveng.yaml`.
+- The skill runs the validator as `node <package>/scripts/manifest.mjs` with the request on
+  stdin. It never writes `reveng.yaml` while the validator reports errors.
+- In print mode, the run ends after step 5, because nobody answers. `reveng.proposed.yaml` holds
+  the proposal and `reveng.yaml` is unchanged.
+- The skill writes in British English. It never writes any file except `reveng.proposed.yaml`
+  and `reveng.yaml`.
+
+### 3.6 Package and Verify
+
+- `package.json`:
+  - lists a YAML parser under `dependencies`;
+  - keeps `"version": "0.3.0"`;
+  - declares `extensions` as in section 3.3.
+- `package-lock.json` is committed. Verify is `npm ci && node --test` from the repository root.
+- A workflow's first comment names the command or skill that starts it, and the `args` it
+  expects.
+- `test/package.test.mjs` fails, and names the cause, when:
+  - an extension command names a workflow that does not exist;
+  - the extension registers a command whose name lacks the `reveng-` prefix;
+  - a script imports a package that is not in `dependencies`.
+- `scripts/manifest.mjs` is tested for every error, warning and lens state in section 3.2.
+  Every test builds its workspace in a temporary directory.
+- `scripts/doctor.mjs` is tested for each `manifest` status in section 3.4.
+- The launcher is tested without pi, with a stand-in for pi's command registry and event bus:
+  - the `spawn` request names the workflow by absolute path, with `cwd` and `args`;
+  - a completion for another run id is ignored;
+  - the time limit reports `blocked`;
+  - no timer or listener stays active after the command ends;
+  - only the completion turn of its own run is cancelled;
+  - a missing `ping` reply reports that pi-subagents is not installed.
+
+## 4. Documentation
+
+- `README.md`:
+  - replaces `/skill:reveng-doctor` with `/reveng-doctor`, and says that it runs no model;
+  - describes `/skill:reveng-init` and `reveng.yaml`, with the example from section 3.1;
+  - says that a local install (`pi install -l <path>`) needs `npm ci` in the reveng checkout
+    first, because pi does not install a local package's dependencies.
+- `AGENTS.md`:
+  - the Map adds `extensions/` and `reveng.yaml`;
+  - Verify becomes `npm ci && node --test`, plus the smoke runs in section 5.
+- `rules/coupling.md` RULE-008 covers changes under `extensions/` too.
+
+## 5. Testing
+
+- `npm ci && node --test` exits 0 on the committed tree.
+- Smoke runs, each against a copy of the fixture (spec 004, section 3.5). Start each with:
+
+  ```bash
+  ws=$(mktemp -d) && cp -r fixture/. "$ws" && cd "$ws" && git init -q && pi install -l <path to reveng> --approve
+  ```
+
+  1. Doctor, no model:
+
+     ```bash
+     pi -p --approve --mode json "/reveng-doctor" < /dev/null
+     ```
+
+     - The run exits 0 within 60 seconds.
+     - Stderr holds one JSON line with a verdict. `manifest` is `warn` with
+       `no reveng.yaml; run /skill:reveng-init`.
+     - The event stream holds no assistant message.
+  2. Init in print mode (calls the model):
+
+     ```bash
+     pi -p --approve --mode json "/skill:reveng-init" < /dev/null
+     ```
+
+     - `reveng.proposed.yaml` exists and the validator reports it `valid`.
+     - It maps `evidence/screens/*.html` as `prepared` screenshots,
+       `evidence/interviews/` as `prepared` transcripts, `evidence/docs/` as documentation,
+       `evidence/source/app/` as application source and `evidence/source/db/` as database
+       source. The Thymeleaf templates under `evidence/source/app/` are not screenshots.
+     - `reveng.yaml` does not exist. No other file in the workspace changed.
+  3. Doctor after init: copy `reveng.proposed.yaml` to `reveng.yaml` and run smoke 1 again.
+     `manifest` is `ok`.
+  4. Doctor in RPC mode, no model: send `{"type":"prompt","message":"/reveng-doctor"}` to
+     `pi --mode rpc --approve`. The session gets the result message. If an assistant message
+     appears, its stop reason is `aborted` and it used 0 tokens.
+- Manual run on the meta repo (`main`): run `/skill:reveng-init` in the TUI, confirm the mapping,
+  then run `/reveng-doctor`. `manifest` is `ok` or `warn` only.
+
+## 6. Accepted risks
+
+- **The wake guard depends on an undocumented detail.** It matches the completion notice by
+  `details.runs[].runId`. If pi-subagents changes the notice, the guard stops matching and an
+  interactive session spends one model turn per stage. Smoke run 4 and `testedWith` catch it.
+- **Init quality depends on the model.** The proposal can map a folder to the wrong kind. The
+  user confirms every mapping, and the validator checks the structure, not the meaning.
+- **Globs are checked when the validator runs.** Evidence added later is picked up; evidence
+  removed later makes the manifest invalid at the next check.
+- **A local install needs `npm ci` by hand.** pi installs dependencies only for git and npm
+  sources.
+
+## 7. Out of scope
+
+- Any stage that reads evidence: lenses, `/reveng-analyse`, the PRD and `/reveng-decompose`.
+- Preparing evidence (Spec 013). This spec only records `prepared` paths and reports a lens as
+  not ready.
+- Named workflow resources and `runs.host` (ADR 0006). `reveng-step` stays the way to run a
+  script.
+- The evidence skill and the output contract (Spec 006).
+- Publishing to npm.
