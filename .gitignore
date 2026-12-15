@@ -1,5 +1,6 @@
 .obsidian/
 .trash/
+node_modules/
 IMPLEMENTATION_PLAN.md
 PROGRESS.md
 .ralph/
