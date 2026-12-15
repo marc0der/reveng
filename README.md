@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="assets/mascot.png" alt="Reveng mascot" width="600">
-</p>
-
 # Reveng
 
 Reverse-engineer legacy applications into analyses, a PRD and feature specifications.

@@ -28,7 +28,6 @@ specifications decomposed from the PRD. The Bash CLI ended at tag `v0.2.1`; read
 | `specs/` | Numbered specs, in the order they were decided |
 | `docs/adr/` | Decision records |
 | `rules/` | The project rules |
-| `assets/` | The mascot image |
 
 ## Verify
 
