@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { describe, test } from "node:test";
-import { createFakePi, createTimerSpy, fakeContext } from "./lib/fake-pi.mjs";
+import { createFakePi, createTimerSpy, customEntry, fakeContext } from "./lib/fake-pi.mjs";
 
 const REQUEST_CHANNEL = "subagents:rpc:v1:request";
 
@@ -88,6 +88,16 @@ describe("createFakePi rpc", () => {
     pi.events.emit(REQUEST_CHANNEL, { version: 1, requestId: "r2", method: "stop" });
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(replies, []);
+  });
+});
+
+describe("customEntry", () => {
+  test("builds a custom session entry with a custom type and data", () => {
+    assert.deepEqual(customEntry("reveng-result", { runId: "run-1" }), {
+      type: "custom",
+      customType: "reveng-result",
+      data: { runId: "run-1" },
+    });
   });
 });
 
@@ -198,6 +208,18 @@ describe("fakeContext", () => {
     assert.equal(typeof first.getSessionId(), "string");
     assert.equal(first.getSessionId(), first.getSessionId());
     assert.notEqual(first.getSessionId(), second.getSessionId());
+  });
+
+  test("lists no session entries by default, and the entries it is given when asked", () => {
+    const entries = [customEntry("reveng-result", { runId: "run-1" })];
+    assert.deepEqual(fakeContext().sessionManager.getEntries(), []);
+    assert.equal(fakeContext({ entries }).sessionManager.getEntries(), entries);
+  });
+
+  test("gives each context its own default list of session entries", () => {
+    const first = fakeContext().sessionManager.getEntries();
+    first.push(customEntry("x", {}));
+    assert.deepEqual(fakeContext().sessionManager.getEntries(), []);
   });
 
   test("counts its abort calls, even when abort is called without the context", () => {
