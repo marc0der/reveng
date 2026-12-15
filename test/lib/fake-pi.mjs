@@ -1,5 +1,31 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 const RPC_REQUEST_CHANNEL = "subagents:rpc:v1:request";
 const RPC_REPLY_CHANNEL_PREFIX = "subagents:rpc:v1:reply:";
+
+const contextDirectories = [];
+
+process.once("exit", () => {
+  for (const directory of contextDirectories) rmSync(directory, { recursive: true, force: true });
+});
+
+export function fakeContext({ hasUI = false } = {}) {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "reveng-context-")));
+  contextDirectories.push(cwd);
+  mkdirSync(join(cwd, ".git"));
+  const context = {
+    hasUI,
+    cwd,
+    sessionManager: {},
+    abortCount: 0,
+    abort() {
+      context.abortCount += 1;
+    },
+  };
+  return context;
+}
 
 export function createFakePi() {
   const listeners = new Map();
