@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR } from "./paths.js";
 
 const RPC_VERSION = 1;
 const RPC_REQUEST_CHANNEL = "subagents:rpc:v1:request";
 const RPC_REPLY_CHANNEL_PREFIX = "subagents:rpc:v1:reply:";
+const ASYNC_COMPLETE_EVENT = "subagent:async-complete";
 
 const GLOBAL_TIMERS = { setTimeout, clearTimeout };
 const PING_TIMEOUT_MS = 5000;
 const STOP_TIMEOUT_MS = 10000;
 const RELEASE_MS = 2000;
+const SPAWN_TIMEOUT_MS = 10000;
 
 export function createRpc(pi, timers = GLOBAL_TIMERS) {
   return function rpc(method, params, timeLimitMs) {
@@ -27,6 +31,33 @@ export function createRpc(pi, timers = GLOBAL_TIMERS) {
   };
 }
 
+function blocked(name, detail) {
+  return { verdict: "blocked", checks: [{ name, status: "fail", detail }] };
+}
+
+function describeSpawnFailure(reply) {
+  if (reply === undefined) {
+    return `no_reply: pi-subagents did not answer spawn within ${SPAWN_TIMEOUT_MS} ms`;
+  }
+  if (reply.success !== true) {
+    return `${reply.error?.code ?? "unknown"}: ${reply.error?.message ?? "spawn was refused"}`;
+  }
+  return "no_run_id: the spawn reply names no run";
+}
+
+function runIdOf(reply) {
+  const runId = reply?.success === true ? reply.data?.details?.runId : undefined;
+  return typeof runId === "string" && runId !== "" ? runId : undefined;
+}
+
+function resultOf(completion) {
+  const state = completion.state ?? "unknown";
+  if (completion.success !== true) return blocked("run", `workflow ended with state ${state}`);
+  const result = completion.workflow?.value;
+  if (result === undefined) return blocked("run", `workflow ended with state ${state} and returned no result`);
+  return result;
+}
+
 export function createLauncher(pi, options = {}) {
   const resolved = {
     timers: options.timers ?? GLOBAL_TIMERS,
@@ -34,5 +65,33 @@ export function createLauncher(pi, options = {}) {
     stopTimeoutMs: options.stopTimeoutMs ?? STOP_TIMEOUT_MS,
     releaseMs: options.releaseMs ?? RELEASE_MS,
   };
-  return { options: resolved, rpc: createRpc(pi, resolved.timers) };
+  const rpc = createRpc(pi, resolved.timers);
+
+  const awaitedCompletions = new Map();
+  pi.events.on(ASYNC_COMPLETE_EVENT, (completion) => {
+    const resolveCompletion = awaitedCompletions.get(completion?.runId);
+    awaitedCompletions.delete(completion?.runId);
+    resolveCompletion?.(completion);
+  });
+
+  async function launch(stage, ctx) {
+    const reply = await rpc(
+      "spawn",
+      {
+        workflow: join(WORKFLOWS_DIR, stage.workflow),
+        cwd: ctx.cwd,
+        args: stage.args({ packageRoot: PACKAGE_ROOT, scripts: SCRIPTS_DIR, workspace: ctx.cwd }),
+        control: { enabled: false },
+      },
+      SPAWN_TIMEOUT_MS,
+    );
+    const runId = runIdOf(reply);
+    if (runId === undefined) return blocked("spawn", describeSpawnFailure(reply));
+    const completion = await new Promise((resolveCompletion) => awaitedCompletions.set(runId, resolveCompletion));
+    return resultOf(completion);
+  }
+
+  const awaitedRunIds = () => [...awaitedCompletions.keys()];
+
+  return { options: resolved, rpc, launch, awaitedRunIds };
 }
