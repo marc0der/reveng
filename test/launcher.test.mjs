@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { after, describe, test } from "node:test";
 import { createLauncher, createRpc } from "../extensions/launcher.js";
 import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR, findGitRoot } from "../extensions/paths.js";
-import { createFakePi, createTimerSpy, fakeContext } from "./lib/fake-pi.mjs";
+import { RESULT_ENTRY_TYPE } from "../extensions/report.js";
+import { createFakePi, createTimerSpy, customEntry, fakeContext } from "./lib/fake-pi.mjs";
 
 const REQUEST_CHANNEL = "subagents:rpc:v1:request";
 const COMPLETE_CHANNEL = "subagent:async-complete";
@@ -1352,6 +1353,137 @@ describe("launch own run notices", () => {
       const ctx = fakeContext();
       startTurn(pi, ctx, { messageType: "custom", message: noticeOf("run-1") });
       assert.equal(ctx.abortCount, 0);
+    });
+  });
+
+  describe("after session_start", () => {
+    const resultEntry = (runId) => customEntry(RESULT_ENTRY_TYPE, { ...blockedBy("run", "workflow ended with state failed"), runId });
+    const reservationOf = (ctx) => globalThis[Symbol.for("pi.idle-wake.v1")]?.get(ctx.sessionManager);
+
+    function reloaded(entries, options) {
+      const pi = createFakePi();
+      const launcher = createLauncher(pi, options);
+      const ctx = fakeContext({ entries });
+      const start = (context = ctx) => pi.handlers.get("session_start")[0]({ type: "session_start", reason: "reload" }, context);
+      return { pi, launcher, ctx, start };
+    }
+
+    test("registers one session_start handler at load, and no listener beyond the completion one", () => {
+      const { pi } = reloaded([]);
+      assert.equal(pi.handlers.get("session_start").length, 1);
+      assert.equal(pi.totalListenerCount(), 1);
+    });
+
+    test("drops the notice of a run that a result entry names, and no earlier", () => {
+      const { pi, start } = reloaded([resultEntry("run-old")]);
+      const messages = [userMessage, noticeOf("run-old")];
+      assert.equal(contextOf(pi, messages), undefined);
+      start();
+      assert.deepEqual(contextOf(pi, messages), { messages: [userMessage] });
+    });
+
+    test("drops the child notice of a run that a result entry names", () => {
+      const { pi, start } = reloaded([resultEntry("run-old")]);
+      start();
+      assert.deepEqual(contextOf(pi, [childNoticeOf("run-old"), userMessage]), { messages: [userMessage] });
+    });
+
+    test("aborts the turn that a notice of a run named by a result entry starts", () => {
+      const { pi, ctx, start } = reloaded([resultEntry("run-old")]);
+      start();
+      startTurn(pi, ctx, { messageType: "custom", message: noticeOf("run-old") });
+      startTurn(pi, ctx, { messageType: "custom", message: childNoticeOf("run-old") });
+      assert.equal(ctx.abortCount, 2);
+    });
+
+    test("restores the run id of every result entry", () => {
+      const { pi, start } = reloaded([resultEntry("run-a"), customEntry("other", {}), resultEntry("run-b")]);
+      start();
+      assert.deepEqual(contextOf(pi, [noticeOf("run-a", "run-b"), userMessage]), { messages: [userMessage] });
+    });
+
+    test("keeps a notice of a run that no result entry names", () => {
+      const { pi, start } = reloaded([resultEntry("run-old")]);
+      start();
+      assert.equal(contextOf(pi, [noticeOf("run-new"), childNoticeOf("run-new")]), undefined);
+      assert.equal(contextOf(pi, [noticeOf("run-old", "run-new")]), undefined);
+    });
+
+    test("aborts no turn that a notice of a run no result entry names starts", () => {
+      const { pi, ctx, start } = reloaded([resultEntry("run-old")]);
+      start();
+      startTurn(pi, ctx, { messageType: "custom", message: noticeOf("run-new") });
+      assert.equal(ctx.abortCount, 0);
+    });
+
+    test("ignores a custom entry of another type that names a run", () => {
+      const { pi, start } = reloaded([customEntry("my-extension", { runId: "run-old" })]);
+      start();
+      assert.equal(contextOf(pi, [noticeOf("run-old")]), undefined);
+    });
+
+    test("ignores an entry of another kind that has the result entry type", () => {
+      const message = { type: "custom_message", customType: RESULT_ENTRY_TYPE, data: { runId: "run-old" } };
+      const { pi, start } = reloaded([message]);
+      start();
+      assert.equal(contextOf(pi, [noticeOf("run-old")]), undefined);
+    });
+
+    test("restores no run from a result entry without a usable run id", () => {
+      const unusable = [
+        customEntry(RESULT_ENTRY_TYPE, blockedBy("pi-subagents", "pi-subagents is not installed")),
+        resultEntry(""),
+        resultEntry(7),
+        resultEntry(null),
+        customEntry(RESULT_ENTRY_TYPE, undefined),
+        customEntry(RESULT_ENTRY_TYPE, null),
+        undefined,
+      ];
+      const { pi, start } = reloaded(unusable);
+      start();
+      const notices = [noticeOf(undefined), noticeOf(""), noticeOf(7), noticeOf(null)];
+      for (const notice of notices) assert.equal(contextOf(pi, [notice]), undefined);
+    });
+
+    test("restores nothing from a session with no entries", () => {
+      const { pi, start } = reloaded([]);
+      start();
+      assert.equal(contextOf(pi, [userMessage, noticeOf("run-1")]), undefined);
+    });
+
+    test("keeps the runs it spawned when the session holds other result entries", async () => {
+      const run = await started();
+      run.pi.handlers.get("session_start")[0]({ type: "session_start", reason: "reload" }, fakeContext({ entries: [resultEntry("run-old")] }));
+      assert.deepEqual(contextOf(run.pi, [noticeOf(run.runId, "run-old")]), { messages: [] });
+      await finish(run);
+    });
+
+    test("takes the reservation of the session when a child of a restored run completes", () => {
+      const timers = createTimerSpy();
+      const { pi, ctx, start } = reloaded([resultEntry("run-old")], { timers });
+      start();
+      pi.events.emit(COMPLETE_CHANNEL, { runId: "child-1", parentWorkflowRunId: "run-old", success: true, state: "complete" });
+      const reservation = reservationOf(ctx);
+      assert.equal(reservation.sessionId, ctx.sessionManager.getSessionId());
+      assert.equal(typeof reservation.sentAt, "number");
+      assert.equal(timers.timers.filter((timer) => timer.ms === 2000).length, 1);
+    });
+
+    test("takes no reservation when a child of a run that no result entry names completes", () => {
+      const { pi, ctx, start } = reloaded([resultEntry("run-old")], { timers: createTimerSpy() });
+      start();
+      pi.events.emit(COMPLETE_CHANNEL, { runId: "child-1", parentWorkflowRunId: "run-new", success: true, state: "complete" });
+      assert.equal(reservationOf(ctx), undefined);
+    });
+
+    test("reserves on the session manager of the latest session_start", async () => {
+      const run = await started({ options: { timers: createTimerSpy() } });
+      const next = fakeContext({ entries: [] });
+      run.pi.handlers.get("session_start")[0]({ type: "session_start", reason: "resume" }, next);
+      run.pi.events.emit(COMPLETE_CHANNEL, { runId: "child-1", parentWorkflowRunId: run.runId, success: true, state: "complete" });
+      assert.equal(typeof reservationOf(next)?.sentAt, "number");
+      assert.equal(reservationOf(run.ctx), undefined);
+      await finish(run);
     });
   });
 });

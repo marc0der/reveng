@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR, findGitRoot } from "./paths.js";
+import { RESULT_ENTRY_TYPE } from "./report.js";
 
 const RPC_VERSION = 1;
 const RPC_REQUEST_CHANNEL = "subagents:rpc:v1:request";
@@ -51,9 +52,11 @@ function describeSpawnFailure(reply) {
   return "no_run_id: the spawn reply names no run";
 }
 
+const isRunId = (value) => typeof value === "string" && value !== "";
+
 function runIdOf(reply) {
   const runId = reply?.success === true ? reply.data?.details?.runId : undefined;
-  return typeof runId === "string" && runId !== "" ? runId : undefined;
+  return isRunId(runId) ? runId : undefined;
 }
 
 function describeTimeout(timeLimitMs, stopReply) {
@@ -139,6 +142,14 @@ export function createLauncher(pi, options = {}) {
 
   pi.on("before_agent_start", (event, ctx) => {
     if (event.messageType === "custom" && isOwnNotice(event.message)) ctx.abort();
+  });
+
+  pi.on("session_start", (_event, ctx) => {
+    latestSessionManager = ctx.sessionManager;
+    for (const entry of ctx.sessionManager.getEntries()) {
+      const isResult = entry?.type === "custom" && entry.customType === RESULT_ENTRY_TYPE;
+      if (isResult && isRunId(entry.data?.runId)) ownRunIds.add(entry.data.runId);
+    }
   });
 
   const awaitedCompletions = new Map();
