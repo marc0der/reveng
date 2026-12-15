@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { compileWorkflow } from "./workflow.mjs";
@@ -112,12 +113,38 @@ function checkWorkflows(root) {
   ]);
 }
 
-function checkScripts(root) {
+const STATIC_IMPORT = /^[ \t]*(?:import|export)\b(?:[^"'`;]*?\bfrom)?\s*(["'])([^"'\n]+)\1/gm;
+const DYNAMIC_IMPORT = /\bimport\s*\(\s*(["'])([^"'\n]+)\1\s*\)/g;
+
+function staticImports(source) {
+  return capturedGroups(source, STATIC_IMPORT, 2);
+}
+
+function dynamicImports(source) {
+  return capturedGroups(source, DYNAMIC_IMPORT, 2);
+}
+
+function packageName(specifier) {
+  const segments = specifier.split("/");
+  return segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+}
+
+function importedPackages(source) {
+  const names = [...staticImports(source), ...dynamicImports(source)]
+    .filter((specifier) => !RELATIVE_OR_ABSOLUTE_PATH.test(specifier) && !isBuiltin(specifier))
+    .map(packageName);
+  return [...new Set(names)];
+}
+
+function checkScripts(root, dependencies) {
   return listFiles(join(root, "scripts"), (entry) => SCRIPT_FILE.test(entry)).flatMap((entry) => {
     const file = `scripts/${entry}`;
     if (!entry.endsWith(".mjs")) return [`${file}: is not an .mjs ES module`];
     const { status } = spawnSync(process.execPath, ["--check", join(root, file)]);
-    return status === 0 ? [] : [`${file}: does not parse as an ES module`];
+    if (status !== 0) return [`${file}: does not parse as an ES module`];
+    return importedPackages(readFileSync(join(root, file), "utf8"))
+      .filter((name) => !dependencies.includes(name))
+      .map((name) => `${file}: imports ${name}, which is not in dependencies`);
   });
 }
 
@@ -180,7 +207,7 @@ export function checkPackage(root) {
     ...checkDeclaredPaths(root, manifest),
     ...resourceFiles(root).flatMap((resource) => checkFrontmatter(root, resource)),
     ...checkWorkflows(root),
-    ...checkScripts(root),
+    ...checkScripts(root, Object.keys(manifest.dependencies ?? {})),
     ...checkWorkflowReferences(root),
     ...checkSkillReferences(root),
   ];

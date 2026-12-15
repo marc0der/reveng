@@ -194,6 +194,97 @@ describe("checkPackage", () => {
     });
   }
 
+  describe("script imports", () => {
+    function copyWithScript(source) {
+      const copy = copyPackage();
+      writeFileSync(join(copy, "scripts/probe.mjs"), source);
+      return copy;
+    }
+
+    const outsideDependencies = (name) => `scripts/probe.mjs: imports ${name}, which is not in dependencies`;
+
+    test("names a script that imports left-pad", () => {
+      const copy = copyWithScript('import pad from "left-pad";\n');
+      assert.deepEqual(checkPackage(copy), [
+        "scripts/probe.mjs: imports left-pad, which is not in dependencies",
+      ]);
+    });
+
+    for (const [label, source] of [
+      ["a single-quoted import", "import pad from 'left-pad';\n"],
+      ["a namespace import", 'import * as pad from "left-pad";\n'],
+      ["a side-effect import", 'import "left-pad";\n'],
+      ["a multi-line named import", 'import {\n  pad,\n  trim,\n} from "left-pad";\n'],
+      ["a named re-export", 'export { pad } from "left-pad";\n'],
+      ["a star re-export", 'export * from "left-pad";\n'],
+      ["a dynamic import", 'const pad = await import("left-pad");\n'],
+      ["a subpath import", 'import pad from "left-pad/lib/pad.js";\n'],
+    ]) {
+      test(`names a package outside dependencies in ${label}`, () => {
+        assert.deepEqual(checkPackage(copyWithScript(source)), [outsideDependencies("left-pad")]);
+      });
+    }
+
+    test("names the scope of a scoped package", () => {
+      const copy = copyWithScript('import tool from "@scope/tool/sub/path.js";\n');
+      assert.deepEqual(checkPackage(copy), [outsideDependencies("@scope/tool")]);
+    });
+
+    test("names a package once for a static and a dynamic import", () => {
+      const copy = copyWithScript('import pad from "left-pad";\nawait import("left-pad");\n');
+      assert.deepEqual(checkPackage(copy), [outsideDependencies("left-pad")]);
+    });
+
+    test("names every package outside dependencies", () => {
+      const copy = copyWithScript('import pad from "left-pad";\nimport tool from "@scope/tool";\n');
+      assert.deepEqual(checkPackage(copy), [outsideDependencies("left-pad"), outsideDependencies("@scope/tool")]);
+    });
+
+    test("accepts an import of yaml", () => {
+      assert.deepEqual(checkPackage(copyWithScript('import { parse } from "yaml";\n')), []);
+    });
+
+    test("accepts a subpath and a dynamic import of a dependency", () => {
+      const copy = copyWithScript('import { isMap } from "yaml/util";\nawait import("yaml");\n');
+      assert.deepEqual(checkPackage(copy), []);
+    });
+
+    test("accepts a package that package.json lists in dependencies", () => {
+      const copy = copyWithScript('import pad from "left-pad";\n');
+      rewrite(copy, "package.json", (text) => {
+        const manifest = JSON.parse(text);
+        manifest.dependencies["left-pad"] = "1.3.0";
+        return JSON.stringify(manifest);
+      });
+      assert.deepEqual(checkPackage(copy), []);
+    });
+
+    test("accepts built-in modules with and without the node: prefix", () => {
+      const source = [
+        'import { join } from "node:path";',
+        'import { readFile } from "fs/promises";',
+        'import { test } from "node:test";',
+        "",
+      ].join("\n");
+      assert.deepEqual(checkPackage(copyWithScript(source)), []);
+    });
+
+    test("accepts relative imports", () => {
+      const source = 'import other from "./other.mjs";\nimport parent from "../lib/parent.mjs";\n';
+      assert.deepEqual(checkPackage(copyWithScript(source)), []);
+    });
+
+    test("ignores a static import written in a comment", () => {
+      const source = '// import pad from "left-pad";\n/*\n * import tool from "@scope/tool";\n */\n';
+      assert.deepEqual(checkPackage(copyWithScript(source)), []);
+    });
+
+    test("names an import of a script that does not parse only as a parse failure", () => {
+      const copy = copyWithScript('import pad from "left-pad";\nexport const = ;\n');
+      assert.deepEqual(checkPackage(copy), ["scripts/probe.mjs: does not parse as an ES module"]);
+    });
+  });
+
   test("names an agent runner that is not JSON", () => {
     const copy = copyPackage();
     rewrite(copy, "agents/reveng-step.md", (text) => text.replace(/^runner:.*$/m, "runner: node step"));
