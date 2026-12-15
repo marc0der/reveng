@@ -13,6 +13,7 @@ const PING_TIMEOUT_MS = 5000;
 const STOP_TIMEOUT_MS = 10000;
 const RELEASE_MS = 2000;
 const SPAWN_TIMEOUT_MS = 10000;
+const LIMIT_REACHED = Symbol("limit reached");
 
 export function createRpc(pi, timers = GLOBAL_TIMERS) {
   return function rpc(method, params, timeLimitMs) {
@@ -49,6 +50,11 @@ function describeSpawnFailure(reply) {
 function runIdOf(reply) {
   const runId = reply?.success === true ? reply.data?.details?.runId : undefined;
   return typeof runId === "string" && runId !== "" ? runId : undefined;
+}
+
+function describeTimeout(timeLimitMs, stopReply) {
+  const acknowledged = stopReply?.success === true ? "acknowledged" : "not acknowledged";
+  return `no result within ${timeLimitMs} ms; stop was ${acknowledged}`;
 }
 
 function resultOf(completion) {
@@ -95,8 +101,20 @@ export function createLauncher(pi, options = {}) {
     );
     const runId = runIdOf(reply);
     if (runId === undefined) return blocked("spawn", describeSpawnFailure(reply));
-    const completion = await new Promise((resolveCompletion) => awaitedCompletions.set(runId, resolveCompletion));
-    return resultOf(completion);
+    const completion = new Promise((resolveCompletion) => awaitedCompletions.set(runId, resolveCompletion));
+    let limitTimer;
+    const limitReached = new Promise((resolveLimit) => {
+      limitTimer = resolved.timers.setTimeout(() => resolveLimit(LIMIT_REACHED), stage.timeLimitMs);
+    });
+    try {
+      const outcome = await Promise.race([completion, limitReached]);
+      if (outcome !== LIMIT_REACHED) return resultOf(outcome);
+      const stopReply = await rpc("stop", { runId }, resolved.stopTimeoutMs);
+      return blocked("timeout", describeTimeout(stage.timeLimitMs, stopReply));
+    } finally {
+      resolved.timers.clearTimeout(limitTimer);
+      awaitedCompletions.delete(runId);
+    }
   }
 
   const awaitedRunIds = () => [...awaitedCompletions.keys()];

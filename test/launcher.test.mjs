@@ -218,7 +218,8 @@ describe("rpc cleanup", () => {
   });
 });
 
-const STAGE = { workflow: "stage.js", args: (paths) => paths };
+const STAGE_LIMIT_MS = 60000;
+const STAGE = { workflow: "stage.js", timeLimitMs: STAGE_LIMIT_MS, args: (paths) => paths };
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -464,11 +465,11 @@ describe("launch ping", () => {
     await pending;
   });
 
-  test("arms the ping timer with pingTimeoutMs, then the spawn timer", async () => {
+  test("arms the ping timer with pingTimeoutMs, then the spawn timer, then the time limit", async () => {
     const timers = createTimerSpy();
     const { pi, runId, pending } = launching({ options: { timers, pingTimeoutMs: 1234 } });
     await settle();
-    assert.deepEqual(timers.timers.map((timer) => timer.ms), [1234, 10000]);
+    assert.deepEqual(timers.timers.map((timer) => timer.ms), [1234, 10000, STAGE_LIMIT_MS]);
     pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
     await pending;
   });
@@ -606,5 +607,161 @@ describe("launch git root guard", () => {
     await createLauncher(pi).launch(STAGE, { ...fakeContext(), cwd: directory });
     assert.deepEqual(requestMethods(pi), ["ping", "spawn"]);
     assert.equal(pi.requests[1].params.cwd, directory);
+  });
+});
+
+describe("launch time limit", () => {
+  const LIMIT_MS = 777;
+  const limitedStage = { ...STAGE, timeLimitMs: LIMIT_MS };
+  const acknowledged = { success: true, data: { state: "stopping" } };
+  const refused = { success: false, error: { code: "not_found", message: "no live run" } };
+  const limitTimer = (timers) => timers.timers.find((timer) => timer.ms === LIMIT_MS);
+  const stopRequests = (pi) => pi.requests.filter((request) => request.method === "stop");
+
+  function limited({ stopReply, options } = {}) {
+    const timers = createTimerSpy();
+    const run = launching({ stage: limitedStage, options: { timers, ...options } });
+    if (stopReply !== undefined) run.pi.answer("stop", () => stopReply);
+    return { ...run, timers };
+  }
+
+  test("arms the time limit timer after the spawn reply, and no earlier", async () => {
+    const { pi, runId, timers, pending } = limited();
+    assert.equal(limitTimer(timers), undefined);
+    await settle();
+    assert.deepEqual(timers.activeTimers().map((timer) => timer.ms), [LIMIT_MS]);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("arms no time limit timer when the spawn is refused", async () => {
+    const pi = createFakePi();
+    const timers = createTimerSpy();
+    pi.answer("ping", () => ({ success: true, data: {} }));
+    pi.answer("spawn", () => ({ success: false, error: { code: "invalid_params", message: "no" } }));
+    await createLauncher(pi, { timers }).launch(limitedStage, fakeContext());
+    assert.equal(limitTimer(timers), undefined);
+  });
+
+  test("reports a blocked timeout check and stops its own run when a 20 ms limit passes", async () => {
+    const { pi, runId, pending } = launching({ stage: { ...STAGE, timeLimitMs: 20 } });
+    pi.answer("stop", () => acknowledged);
+    assert.deepEqual(await pending, blockedBy("timeout", "no result within 20 ms; stop was acknowledged"));
+    const stops = stopRequests(pi);
+    assert.equal(stops.length, 1);
+    assert.equal(stops[0].version, 1);
+    assert.deepEqual(stops[0].params, { runId });
+  });
+
+  test("sends stop only after the limit passes, and after the spawn", async () => {
+    const { pi, timers, pending } = limited({ stopReply: acknowledged });
+    await settle();
+    assert.deepEqual(stopRequests(pi), []);
+    timers.fire(limitTimer(timers));
+    await pending;
+    assert.deepEqual(requestMethods(pi), ["ping", "spawn", "stop"]);
+  });
+
+  test("stops only the run that passed its limit while another run is active", async () => {
+    const pi = createFakePi();
+    const runIds = ["run-1", "run-2"];
+    pi.answer("ping", () => ({ success: true, data: {} }));
+    pi.answer("spawn", () => ({ success: true, data: { details: { runId: runIds.shift() } } }));
+    pi.answer("stop", () => acknowledged);
+    const launcher = createLauncher(pi);
+    const expiring = launcher.launch({ ...STAGE, timeLimitMs: 20 }, fakeContext());
+    const waiting = launcher.launch(STAGE, fakeContext());
+    assert.equal((await expiring).checks[0].name, "timeout");
+    assert.deepEqual(stopRequests(pi).map((request) => request.params), [{ runId: "run-1" }]);
+    assert.equal(await isPending(waiting), true);
+    pi.events.emit(COMPLETE_CHANNEL, completed("run-2", { verdict: "second" }));
+    assert.equal((await waiting).verdict, "second");
+    assert.equal(stopRequests(pi).length, 1);
+  });
+
+  test("says that the stop was acknowledged when the reply succeeds", async () => {
+    const { timers, pending } = limited({ stopReply: acknowledged });
+    await settle();
+    timers.fire(limitTimer(timers));
+    assert.deepEqual(await pending, blockedBy("timeout", `no result within ${LIMIT_MS} ms; stop was acknowledged`));
+  });
+
+  test("says that the stop was not acknowledged when the reply is a refusal", async () => {
+    const { timers, pending } = limited({ stopReply: refused });
+    await settle();
+    timers.fire(limitTimer(timers));
+    assert.deepEqual(await pending, blockedBy("timeout", `no result within ${LIMIT_MS} ms; stop was not acknowledged`));
+  });
+
+  test("waits stopTimeoutMs for the stop reply, then says that it was not acknowledged", async () => {
+    const { timers, pending } = limited({ options: { stopTimeoutMs: 4321 } });
+    await settle();
+    timers.fire(limitTimer(timers));
+    assert.equal(await isPending(pending), true);
+    const stopTimer = timers.activeTimers().find((timer) => timer.ms === 4321);
+    assert.notEqual(stopTimer, undefined);
+    timers.fire(stopTimer);
+    assert.deepEqual(await pending, blockedBy("timeout", `no result within ${LIMIT_MS} ms; stop was not acknowledged`));
+  });
+
+  test("reports the timeout even when the run completes while the stop is pending", async () => {
+    const { pi, runId, timers, pending } = limited();
+    await settle();
+    timers.fire(limitTimer(timers));
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "late" }));
+    timers.fire(timers.activeTimers()[0]);
+    assert.deepEqual(await pending, blockedBy("timeout", `no result within ${LIMIT_MS} ms; stop was not acknowledged`));
+  });
+
+  test("sends no stop and clears the limit timer when the run completes in time", async () => {
+    const { pi, runId, timers, pending } = limited({ stopReply: acknowledged });
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "ok" }));
+    assert.equal((await pending).verdict, "ok");
+    assert.deepEqual(stopRequests(pi), []);
+    assert.deepEqual(timers.activeTimers(), []);
+  });
+
+  test("leaves no timer, completion entry or extra listener after a timeout", async () => {
+    const { pi, launcher, timers, pending } = limited({ stopReply: acknowledged });
+    await settle();
+    timers.fire(limitTimer(timers));
+    await pending;
+    assert.deepEqual(timers.activeTimers(), []);
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+    assert.equal(pi.totalListenerCount(), 1);
+  });
+
+  test("leaves no timer, completion entry or extra listener after a timeout without a stop reply", async () => {
+    const { pi, launcher, timers, pending } = limited();
+    await settle();
+    timers.fire(limitTimer(timers));
+    await settle();
+    timers.fire(timers.activeTimers()[0]);
+    await pending;
+    assert.deepEqual(timers.activeTimers(), []);
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+    assert.equal(pi.totalListenerCount(), 1);
+  });
+
+  test("ignores the completion of a run that already timed out", async () => {
+    const { pi, runId, launcher, timers, pending } = limited({ stopReply: acknowledged });
+    await settle();
+    timers.fire(limitTimer(timers));
+    const result = await pending;
+    pi.events.emit(COMPLETE_CHANNEL, { runId, success: false, state: "stopped" });
+    assert.equal(result.checks[0].name, "timeout");
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+  });
+
+  test("leaves no timer of the global timers pending after a run completes in time", async () => {
+    const countTimeouts = () => process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;
+    const before = countTimeouts();
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+    assert.equal(countTimeouts(), before);
   });
 });
