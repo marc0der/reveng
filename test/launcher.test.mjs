@@ -1015,3 +1015,211 @@ describe("launch idle-wake reservation", () => {
     assert.equal(typeof sentAtOf(ctx), "number");
   });
 });
+
+describe("launch own run notices", () => {
+  const LIMIT_MS = 888;
+  const userMessage = { role: "user", content: "hello" };
+  const assistantMessage = { role: "assistant", content: [{ type: "text", text: "hi" }] };
+  const noticeOf = (...runIds) => ({
+    role: "custom",
+    customType: "subagent-notify",
+    content: "Background task completed: **stage**",
+    display: false,
+    details: { runs: runIds.map((runId) => ({ id: `async-${runId}`, runId, source: "async" })) },
+  });
+  const childNoticeOf = (workflowRunId, content) => ({
+    role: "custom",
+    customType: "subagent-incremental-child-notify",
+    content:
+      content ??
+      ["Workflow child completed: **doctor**", `Workflow run: ${workflowRunId}`, "Child run: child-9", "Status: workflow finished"].join("\n"),
+    display: false,
+    details: { childKey: "doctor", outcome: "completed" },
+  });
+  const contextOf = (pi, messages) => pi.handlers.get("context")[0]({ messages });
+
+  async function started(options) {
+    const run = launching(options);
+    await settle();
+    return run;
+  }
+
+  async function finish({ pi, runId, pending }) {
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  }
+
+  describe("context", () => {
+    test("registers one context handler at load, and no listener", () => {
+      const pi = createFakePi();
+      createLauncher(pi);
+      assert.equal(pi.handlers.get("context").length, 1);
+      assert.equal(pi.totalListenerCount(), 1);
+    });
+
+    test("returns the messages without a subagent-notify whose runs are all own", async () => {
+      const run = await started();
+      const own = noticeOf(run.runId);
+      assert.deepEqual(contextOf(run.pi, [userMessage, own, assistantMessage]), {
+        messages: [userMessage, assistantMessage],
+      });
+      await finish(run);
+    });
+
+    test("drops a grouped subagent-notify whose runs are all own, from two launches", async () => {
+      const pi = createFakePi();
+      const runIds = ["run-1", "run-2"];
+      pi.answer("ping", () => ({ success: true, data: {} }));
+      pi.answer("spawn", () => ({ success: true, data: { details: { runId: runIds.shift() } } }));
+      const launcher = createLauncher(pi);
+      const firstPending = launcher.launch(STAGE, fakeContext());
+      const secondPending = launcher.launch(STAGE, fakeContext());
+      await settle();
+      assert.deepEqual(contextOf(pi, [noticeOf("run-1", "run-2"), userMessage]), { messages: [userMessage] });
+      pi.events.emit(COMPLETE_CHANNEL, completed("run-1", {}));
+      pi.events.emit(COMPLETE_CHANNEL, completed("run-2", {}));
+      await Promise.all([firstPending, secondPending]);
+    });
+
+    test("keeps a grouped subagent-notify that also reports another run", async () => {
+      const run = await started();
+      const grouped = noticeOf(run.runId, "another-run");
+      assert.equal(contextOf(run.pi, [userMessage, grouped]), undefined);
+      assert.equal(contextOf(run.pi, [noticeOf("another-run", run.runId)]), undefined);
+      await finish(run);
+    });
+
+    test("keeps a subagent-notify of another run", async () => {
+      const run = await started();
+      assert.equal(contextOf(run.pi, [userMessage, noticeOf("another-run")]), undefined);
+      await finish(run);
+    });
+
+    test("keeps a subagent-notify with no runs, no run id or no details", async () => {
+      const run = await started();
+      const noRuns = { ...noticeOf(), details: { runs: [] } };
+      const noRunId = { ...noticeOf(), details: { runs: [{ id: "async-1" }] } };
+      const noDetails = { ...noticeOf(), details: undefined };
+      const runsNotAList = { ...noticeOf(), details: { runs: run.runId } };
+      assert.equal(contextOf(run.pi, [noRuns, noRunId, noDetails, runsNotAList]), undefined);
+      await finish(run);
+    });
+
+    test("keeps a custom message of another type, and user and assistant messages, that name an own run", async () => {
+      const run = await started();
+      const named = [
+        { ...noticeOf(run.runId), customType: "my-extension" },
+        { role: "user", content: `what happened to ${run.runId}?` },
+        { role: "assistant", content: [{ type: "text", text: `Workflow run: ${run.runId}` }] },
+        { ...childNoticeOf(run.runId), customType: "my-extension" },
+      ];
+      assert.equal(contextOf(run.pi, named), undefined);
+      await finish(run);
+    });
+
+    test("drops a child notice whose Workflow run line names an own run", async () => {
+      const run = await started();
+      assert.deepEqual(contextOf(run.pi, [userMessage, childNoticeOf(run.runId), assistantMessage]), {
+        messages: [userMessage, assistantMessage],
+      });
+      await finish(run);
+    });
+
+    test("drops a child notice whose text is a list of text blocks", async () => {
+      const run = await started();
+      const blocks = [
+        { type: "text", text: "Workflow child failed: **doctor**" },
+        { type: "image", data: "", mimeType: "image/png" },
+        { type: "text", text: `Workflow run: ${run.runId}\nStatus: workflow finished` },
+      ];
+      assert.deepEqual(contextOf(run.pi, [childNoticeOf(run.runId, blocks)]), { messages: [] });
+      await finish(run);
+    });
+
+    test("drops a child notice whose Workflow run line follows other lines", async () => {
+      const run = await started();
+      const lines = ["Workflow child failed: **doctor**", "Error: the run failed", `Workflow run: ${run.runId}`, "Status: workflow finished"];
+      assert.deepEqual(contextOf(run.pi, [childNoticeOf(undefined, lines.join("\n"))]), { messages: [] });
+      await finish(run);
+    });
+
+    test("keeps a child notice whose first Workflow run line names another run", async () => {
+      const run = await started();
+      const lines = ["Workflow child completed: **doctor**", "Workflow run: another-run", `Workflow run: ${run.runId}`];
+      assert.equal(contextOf(run.pi, [childNoticeOf(undefined, lines.join("\n"))]), undefined);
+      await finish(run);
+    });
+
+    test("keeps a child notice of another run, even when another line names an own run", async () => {
+      const run = await started();
+      const foreign = childNoticeOf("another-run");
+      const namesOwnElsewhere = childNoticeOf(
+        undefined,
+        ["Workflow child completed: **doctor**", "Workflow run: another-run", `Child run: ${run.runId}`, `Output: ${run.runId}`].join("\n"),
+      );
+      assert.equal(contextOf(run.pi, [foreign, namesOwnElsewhere]), undefined);
+      await finish(run);
+    });
+
+    test("keeps a child notice with no Workflow run line or no readable text", async () => {
+      const run = await started();
+      const noLine = childNoticeOf(undefined, `Workflow child completed: **doctor**\nChild run: ${run.runId}`);
+      const noText = childNoticeOf(undefined, undefined);
+      noText.content = undefined;
+      const numberText = childNoticeOf(undefined, undefined);
+      numberText.content = 42;
+      assert.equal(contextOf(run.pi, [noLine, noText, numberText]), undefined);
+      await finish(run);
+    });
+
+    test("returns nothing, and keeps the list as it was, when no message is own", async () => {
+      const run = await started();
+      const messages = [userMessage, noticeOf("another-run"), assistantMessage];
+      const snapshot = structuredClone(messages);
+      assert.equal(contextOf(run.pi, messages), undefined);
+      assert.deepEqual(messages, snapshot);
+      await finish(run);
+    });
+
+    test("leaves the list it was given as it was when it drops a notice", async () => {
+      const run = await started();
+      const messages = [userMessage, noticeOf(run.runId)];
+      const snapshot = structuredClone(messages);
+      contextOf(run.pi, messages);
+      assert.deepEqual(messages, snapshot);
+      await finish(run);
+    });
+
+    test("keeps every notice before the launcher has spawned a run", () => {
+      const pi = createFakePi();
+      createLauncher(pi);
+      assert.equal(contextOf(pi, [noticeOf("run-1"), childNoticeOf("run-1")]), undefined);
+    });
+
+    test("keeps every notice when the spawn is refused", async () => {
+      const pi = createFakePi();
+      pi.answer("ping", () => ({ success: true, data: {} }));
+      pi.answer("spawn", () => ({ success: false, error: { code: "invalid", message: "no" } }));
+      await createLauncher(pi).launch(STAGE, fakeContext());
+      assert.equal(contextOf(pi, [noticeOf("run-1"), childNoticeOf("run-1")]), undefined);
+    });
+
+    test("drops the notices of a run after its command ended", async () => {
+      const run = await started();
+      await finish(run);
+      assert.deepEqual(contextOf(run.pi, [userMessage, noticeOf(run.runId), childNoticeOf(run.runId)]), {
+        messages: [userMessage],
+      });
+    });
+
+    test("drops the notices of a run after its command timed out", async () => {
+      const timers = createTimerSpy();
+      const run = launching({ stage: { ...STAGE, timeLimitMs: LIMIT_MS }, options: { timers } });
+      run.pi.answer("stop", () => ({ success: true, data: {} }));
+      await settle();
+      timers.fire(timers.timers.find((timer) => timer.ms === LIMIT_MS));
+      await run.pending;
+      assert.deepEqual(contextOf(run.pi, [noticeOf(run.runId), childNoticeOf(run.runId)]), { messages: [] });
+    });
+  });
+});
