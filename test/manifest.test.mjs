@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stringify } from "yaml";
 
 const manifestScript = fileURLToPath(new URL("../scripts/manifest.mjs", import.meta.url));
 const workspaces = [];
@@ -36,18 +37,22 @@ function validate(manifestText, requestFields) {
   return runManifest({ "reveng.yaml": manifestText }, requestFields).output;
 }
 
-const WELL_FORMED = `version: 1
-evidence: {}
-lenses: {}
-outputs: {}
-`;
+const WELL_FORMED_FIELDS = {
+  version: 1,
+  evidence: { documentation: { paths: ["docs/"] } },
+  lenses: { domain: ["documentation"], interaction: [], application: [], database: [] },
+  outputs: { analyses: "reveng/analyses/", prd: "reveng/PRD.md", features: "reveng/features/" },
+};
 
-function withoutLine(text, key) {
-  return text
-    .split("\n")
-    .filter((line) => !line.startsWith(`${key}:`))
-    .join("\n");
+function manifestText(changes = {}) {
+  const fields = { ...WELL_FORMED_FIELDS, ...changes };
+  for (const key of Object.keys(fields)) {
+    if (fields[key] === undefined) delete fields[key];
+  }
+  return stringify(fields);
 }
+
+const WELL_FORMED = manifestText();
 
 function assertInvalid(output, field, message) {
   assert.equal(output.valid, false);
@@ -174,7 +179,7 @@ standards:
   - docs/standards/simplified-technical-english.md
 `);
     assert.deepEqual(output.errors, []);
-    assert.equal(output.valid, output.errors.length === 0);
+    assert.equal(output.valid, true);
   });
 
   test("reports an unknown top-level key under its name", () => {
@@ -201,7 +206,7 @@ standards:
 
   for (const key of ["version", "evidence", "lenses", "outputs"]) {
     test(`reports a missing ${key}`, () => {
-      const output = validate(withoutLine(WELL_FORMED, key));
+      const output = validate(manifestText({ [key]: undefined }));
       assertInvalid(output, key, "missing key");
       assert.equal(output.errors.length, 1);
     });
@@ -295,5 +300,315 @@ standards:
     for (const state of Object.values(output.lenses)) {
       assert.notEqual(state.reason, "the manifest is not valid");
     }
+  });
+});
+
+const KINDS = [
+  "screenshots",
+  "transcripts",
+  "documentation",
+  "application-source",
+  "database-source",
+];
+
+const NOT_A_MAPPING = [
+  ["a string", "text"],
+  ["a list", ["a"]],
+  ["a number", 5],
+  ["null", null],
+];
+
+const NOT_A_STRING_LIST = [
+  ["a string", "docs/a.md"],
+  ["a mapping", { a: "b" }],
+  ["a list with a number", ["docs/a.md", 1]],
+  ["a list with a nested list", [["docs/a.md"]]],
+  ["a list with null", ["docs/a.md", null]],
+  ["null", null],
+];
+
+const NO_ENTRIES = "needs at least one paths or prepared entry";
+const NO_LENS_READS = { domain: [], interaction: [], application: [], database: [] };
+
+function withEvidence(evidence, lenses = WELL_FORMED_FIELDS.lenses) {
+  return validate(manifestText({ evidence, lenses }));
+}
+
+function withLenses(lenses, evidence = WELL_FORMED_FIELDS.evidence) {
+  return validate(manifestText({ evidence, lenses: { ...WELL_FORMED_FIELDS.lenses, ...lenses } }));
+}
+
+function withOutputs(outputs) {
+  return validate(manifestText({ outputs: { ...WELL_FORMED_FIELDS.outputs, ...outputs } }));
+}
+
+function without(mapping, key) {
+  const { [key]: _omitted, ...others } = mapping;
+  return others;
+}
+
+describe("manifest evidence mapping", () => {
+  for (const [name, value] of NOT_A_MAPPING) {
+    test(`reports an evidence that is ${name}`, () => {
+      assertInvalid(validate(manifestText({ evidence: value })), "evidence", "must be a mapping");
+    });
+  }
+
+  test("reports an evidence that names no kind", () => {
+    const output = withEvidence({}, NO_LENS_READS);
+    assert.deepEqual(output.errors, [
+      { field: "evidence", message: "must name at least one kind" },
+    ]);
+  });
+
+  for (const kind of KINDS) {
+    test(`accepts the kind ${kind}`, () => {
+      assert.deepEqual(withEvidence({ [kind]: { paths: ["a/"] } }, NO_LENS_READS).errors, []);
+    });
+  }
+
+  test("reports a kind outside the five under its name and checks nothing else of it", () => {
+    const output = withEvidence({
+      sources: { paths: ["a/"], bogus: 1 },
+      documentation: { paths: ["a/"] },
+    });
+    assert.deepEqual(output.errors, [{ field: "evidence.sources", message: "unknown kind" }]);
+  });
+
+  test("reports a kind whose name differs only in case", () => {
+    const output = withEvidence({
+      Screenshots: { paths: ["a/"] },
+      documentation: { paths: ["a/"] },
+    });
+    assertInvalid(output, "evidence.Screenshots", "unknown kind");
+  });
+
+  for (const [name, value] of NOT_A_MAPPING) {
+    test(`reports a kind that is ${name}`, () => {
+      const output = withEvidence({ screenshots: value, documentation: { paths: ["a/"] } });
+      assert.deepEqual(output.errors, [
+        { field: "evidence.screenshots", message: "must be a mapping" },
+      ]);
+    });
+  }
+
+  test("reports a kind key other than paths and prepared under the kind", () => {
+    const output = withEvidence({ documentation: { paths: ["a/"], glob: ["b/"] } });
+    assert.deepEqual(output.errors, [
+      { field: "evidence.documentation.glob", message: "unknown key" },
+    ]);
+  });
+
+  test("reports every unknown kind key", () => {
+    const output = withEvidence({ documentation: { paths: ["a/"], glob: [], files: [] } });
+    assert.deepEqual(
+      output.errors.map((error) => error.field),
+      ["evidence.documentation.glob", "evidence.documentation.files"],
+    );
+  });
+
+  for (const key of ["paths", "prepared"]) {
+    for (const [name, value] of NOT_A_STRING_LIST) {
+      test(`reports ${key} that is ${name}`, () => {
+        const kind = key === "paths" ? { paths: value } : { paths: ["a/"], prepared: value };
+        const output = withEvidence({ documentation: kind });
+        assert.deepEqual(output.errors, [
+          { field: `evidence.documentation.${key}`, message: "must be a list of strings" },
+        ]);
+      });
+    }
+  }
+
+  test("reports a kind with neither paths nor prepared", () => {
+    const output = withEvidence({ documentation: {} });
+    assert.deepEqual(output.errors, [{ field: "evidence.documentation", message: NO_ENTRIES }]);
+  });
+
+  test("reports a kind whose paths and prepared are both empty", () => {
+    const output = withEvidence({ documentation: { paths: [], prepared: [] } });
+    assertInvalid(output, "evidence.documentation", NO_ENTRIES);
+  });
+
+  test("reports a kind with an empty paths and no prepared", () => {
+    const output = withEvidence({ documentation: { paths: [] } });
+    assertInvalid(output, "evidence.documentation", NO_ENTRIES);
+  });
+
+  test("accepts a kind with only paths, only prepared, or both", () => {
+    for (const kind of [{ paths: ["a/"] }, { prepared: ["a/"] }, { paths: [], prepared: ["a/"] }]) {
+      assert.deepEqual(withEvidence({ documentation: kind }).errors, []);
+    }
+  });
+
+  test("reports a kind with a wrong-typed paths once, not also as without entries", () => {
+    const output = withEvidence({ documentation: { paths: "a/" } });
+    assert.equal(output.errors.length, 1);
+  });
+
+  test("reports the errors of several kinds together", () => {
+    const output = withEvidence({ screenshots: {}, transcripts: { paths: "x" }, extra: {} });
+    assert.deepEqual(
+      output.errors.map((error) => error.field),
+      ["evidence.screenshots", "evidence.transcripts.paths", "evidence.extra", "lenses.domain"],
+    );
+  });
+});
+
+describe("manifest lenses mapping", () => {
+  const TWO_KINDS = { documentation: { paths: ["docs/"] }, transcripts: { prepared: ["t/"] } };
+
+  for (const [name, value] of NOT_A_MAPPING) {
+    test(`reports a lenses that is ${name}`, () => {
+      assertInvalid(validate(manifestText({ lenses: value })), "lenses", "must be a mapping");
+    });
+  }
+
+  for (const lens of LENSES) {
+    test(`reports a missing ${lens} lens`, () => {
+      const output = validate(manifestText({ lenses: without(WELL_FORMED_FIELDS.lenses, lens) }));
+      assert.deepEqual(output.errors, [{ field: `lenses.${lens}`, message: "missing key" }]);
+    });
+  }
+
+  test("reports an unknown lens under its name", () => {
+    assert.deepEqual(withLenses({ security: [] }).errors, [
+      { field: "lenses.security", message: "unknown key" },
+    ]);
+  });
+
+  test("reports a lens whose name differs only in case as unknown and the lens as missing", () => {
+    const lenses = { ...without(WELL_FORMED_FIELDS.lenses, "domain"), Domain: ["documentation"] };
+    assert.deepEqual(validate(manifestText({ lenses })).errors, [
+      { field: "lenses.Domain", message: "unknown key" },
+      { field: "lenses.domain", message: "missing key" },
+    ]);
+  });
+
+  for (const [name, value] of NOT_A_STRING_LIST) {
+    test(`reports a lens that is ${name}`, () => {
+      assert.deepEqual(withLenses({ interaction: value }).errors, [
+        { field: "lenses.interaction", message: "must be a list of strings" },
+      ]);
+    });
+  }
+
+  test("reports a kind that evidence lacks under the lens", () => {
+    const output = withLenses({ domain: ["documentation", "database-source"] }, TWO_KINDS);
+    assert.deepEqual(output.errors, [
+      { field: "lenses.domain", message: "evidence does not define database-source" },
+    ]);
+  });
+
+  test("reports every kind that evidence lacks, one error each", () => {
+    const output = withLenses(
+      {
+        domain: ["screenshots", "documentation", "application-source"],
+        application: ["application-source"],
+      },
+      TWO_KINDS,
+    );
+    assert.deepEqual(output.errors, [
+      { field: "lenses.domain", message: "evidence does not define screenshots" },
+      { field: "lenses.domain", message: "evidence does not define application-source" },
+      { field: "lenses.application", message: "evidence does not define application-source" },
+    ]);
+  });
+
+  test("reports a lens entry that is no evidence kind at all", () => {
+    const output = withLenses({ domain: ["wiki"] }, TWO_KINDS);
+    assertInvalid(output, "lenses.domain", "evidence does not define wiki");
+  });
+
+  test("accepts lenses that read every defined kind and lenses with an empty list", () => {
+    const lenses = {
+      domain: ["documentation", "transcripts"],
+      interaction: ["transcripts"],
+      application: [],
+      database: [],
+    };
+    assert.deepEqual(withLenses(lenses, TWO_KINDS).errors, []);
+  });
+
+  test("reports no undefined kind when evidence is missing or not a mapping", () => {
+    assert.deepEqual(validate(manifestText({ evidence: undefined })).errors, [
+      { field: "evidence", message: "missing key" },
+    ]);
+    assert.deepEqual(validate(manifestText({ evidence: "x" })).errors, [
+      { field: "evidence", message: "must be a mapping" },
+    ]);
+  });
+});
+
+describe("manifest outputs mapping", () => {
+  const OUTPUT_KEYS = ["analyses", "prd", "features"];
+
+  for (const [name, value] of NOT_A_MAPPING) {
+    test(`reports an outputs that is ${name}`, () => {
+      assertInvalid(validate(manifestText({ outputs: value })), "outputs", "must be a mapping");
+    });
+  }
+
+  for (const key of OUTPUT_KEYS) {
+    test(`reports a missing ${key} output`, () => {
+      const output = validate(manifestText({ outputs: without(WELL_FORMED_FIELDS.outputs, key) }));
+      assert.deepEqual(output.errors, [{ field: `outputs.${key}`, message: "missing key" }]);
+    });
+
+    for (const [name, value] of [
+      ["a number", 5],
+      ["a list", ["reveng/"]],
+      ["a mapping", { a: "b" }],
+      ["null", null],
+    ]) {
+      test(`reports ${key} that is ${name}`, () => {
+        assert.deepEqual(withOutputs({ [key]: value }).errors, [
+          { field: `outputs.${key}`, message: "must be a string" },
+        ]);
+      });
+    }
+  }
+
+  test("reports an unknown output under its name", () => {
+    assert.deepEqual(withOutputs({ logs: "logs/" }).errors, [
+      { field: "outputs.logs", message: "unknown key" },
+    ]);
+  });
+
+  for (const key of ["analyses", "features"]) {
+    for (const value of ["reveng/dir", "reveng", ""]) {
+      test(`reports ${key} of "${value}" without a final /`, () => {
+        assert.deepEqual(withOutputs({ [key]: value }).errors, [
+          { field: `outputs.${key}`, message: "must end in /" },
+        ]);
+      });
+    }
+  }
+
+  for (const value of ["reveng/PRD", "reveng/PRD.md/", "reveng/PRD.txt", ""]) {
+    test(`reports prd of "${value}" without .md`, () => {
+      assert.deepEqual(withOutputs({ prd: value }).errors, [
+        { field: "outputs.prd", message: "must end in .md" },
+      ]);
+    });
+  }
+
+  test("accepts the default outputs and other directories and .md files", () => {
+    assert.deepEqual(validate(WELL_FORMED).errors, []);
+    const other = { analyses: "out/a/", prd: "docs/product.md", features: "out/f/" };
+    assert.deepEqual(withOutputs(other).errors, []);
+  });
+
+  test("reports each wrong output and leaves the others alone", () => {
+    const output = withOutputs({ analyses: "a", prd: "p", features: 3 });
+    assert.deepEqual(output.errors, [
+      { field: "outputs.analyses", message: "must end in /" },
+      { field: "outputs.prd", message: "must end in .md" },
+      { field: "outputs.features", message: "must be a string" },
+    ]);
+  });
+
+  test("makes every lens not ready when a nested mapping is invalid", () => {
+    assertEveryLensNotReady(withOutputs({ prd: "p" }));
+    assertEveryLensNotReady(withEvidence({ documentation: {} }));
   });
 });
