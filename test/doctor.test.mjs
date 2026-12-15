@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -207,11 +207,11 @@ describe("doctor workspace check", () => {
     assert.equal(output.verdict, "ok");
   });
 
-  test("lists checks in the order package, pi-subagents, node, scripts, workspace, dependencies", () => {
+  test("lists checks in the order package, pi-subagents, node, scripts, workspace, dependencies, manifest", () => {
     const { output } = runDoctor({ packageRoot: dir, scripts: dir, workspace: dir });
     assert.deepEqual(
       output.checks.map((check) => check.name),
-      ["package", "pi-subagents", "node", "scripts", "workspace", "dependencies"],
+      ["package", "pi-subagents", "node", "scripts", "workspace", "dependencies", "manifest"],
     );
   });
 });
@@ -322,6 +322,7 @@ describe("doctor dependencies check", () => {
         ["scripts", "ok"],
         ["workspace", "warn"],
         ["dependencies", "fail"],
+        ["manifest", "fail"],
       ],
     );
   });
@@ -384,6 +385,426 @@ describe("doctor dependencies check", () => {
     writeFileSync(join(packageRoot, "package.json"), "{ not json");
     const { output } = runDoctorIn(packageRoot);
     assert.equal(checkNamed(output, "dependencies").status, "fail");
+  });
+});
+
+describe("doctor manifest check", () => {
+  const ABSENT_PACKAGE = "reveng-absent-fake-package";
+  const NO_MANIFEST_DETAIL = "no reveng.yaml; run /skill:reveng-init";
+  const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+  const repositoryScripts = join(repositoryRoot, "scripts");
+  const ALL_LENSES_READ_DOCUMENTATION = {
+    domain: ["documentation"],
+    interaction: ["documentation"],
+    application: ["documentation"],
+    database: ["documentation"],
+  };
+  const READY_MANIFEST = {
+    version: 1,
+    evidence: { documentation: { paths: ["docs/"] } },
+    lenses: ALL_LENSES_READ_DOCUMENTATION,
+    outputs: { analyses: "reveng/analyses/", prd: "reveng/PRD.md", features: "reveng/features/" },
+  };
+  let dir;
+
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
+  });
+
+  after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function workspaceHolding(manifest, files = { "docs/overview.md": "" }) {
+    const workspace = mkdtempSync(join(dir, "workspace-"));
+    for (const [name, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(workspace, name)), { recursive: true });
+      writeFileSync(join(workspace, name), content);
+    }
+    if (manifest !== undefined) {
+      const text = typeof manifest === "string" ? manifest : JSON.stringify(manifest);
+      writeFileSync(join(workspace, "reveng.yaml"), text);
+    }
+    return workspace;
+  }
+
+  const runDoctorOn = (workspace, overrides = {}) =>
+    runDoctor({ packageRoot: repositoryRoot, scripts: repositoryScripts, workspace, ...overrides });
+
+  const manifestCheck = (output) => checkNamed(output, "manifest");
+
+  function validatorReport(workspace) {
+    const result = spawnSync(process.execPath, [join(repositoryScripts, "manifest.mjs")], {
+      input: JSON.stringify({ workspace }),
+      encoding: "utf8",
+    });
+    return JSON.parse(result.stdout);
+  }
+
+  const describeFinding = ({ field, message }) => `${field}: ${message}`;
+
+  function scriptsHoldingValidator(source) {
+    const scripts = mkdtempSync(join(dir, "scripts-"));
+    writeFileSync(join(scripts, "manifest.mjs"), source);
+    return scripts;
+  }
+
+  describe("without a manifest", () => {
+    test("warns to run init when the workspace holds no reveng.yaml", () => {
+      const { status, output } = runDoctorOn(workspaceHolding(undefined));
+      assert.equal(status, 0);
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "warn",
+        detail: NO_MANIFEST_DETAIL,
+      });
+      assert.equal(output.verdict, "ok");
+    });
+
+    test("warns to run init when the request names no workspace", () => {
+      const { output } = runDoctor({ packageRoot: repositoryRoot, scripts: repositoryScripts });
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "warn",
+        detail: NO_MANIFEST_DETAIL,
+      });
+    });
+
+    test("looks for reveng.yaml in the workspace, not in the package root", () => {
+      const packageRoot = mkdtempSync(join(dir, "package-"));
+      writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ version: "0.3.0" }));
+      writeFileSync(join(packageRoot, "reveng.yaml"), JSON.stringify(READY_MANIFEST));
+      const { output } = runDoctorOn(workspaceHolding(undefined), { packageRoot });
+      assert.equal(manifestCheck(output).detail, NO_MANIFEST_DETAIL);
+    });
+  });
+
+  describe("when dependencies fail", () => {
+    function packageRootMissingDependency() {
+      const packageRoot = mkdtempSync(join(dir, "package-"));
+      writeFileSync(
+        join(packageRoot, "package.json"),
+        JSON.stringify({ version: "0.3.0", dependencies: { [ABSENT_PACKAGE]: "1.0.0" } }),
+      );
+      return packageRoot;
+    }
+
+    test("fails with the dependencies detail, and blocks the verdict", () => {
+      const packageRoot = packageRootMissingDependency();
+      const { status, output } = runDoctorOn(workspaceHolding(READY_MANIFEST), { packageRoot });
+      assert.equal(status, 0);
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: `run npm ci in ${packageRoot}`,
+      });
+      assert.equal(manifestCheck(output).detail, checkNamed(output, "dependencies").detail);
+      assert.equal(output.verdict, "blocked");
+    });
+
+    test("fails before it looks for reveng.yaml", () => {
+      const packageRoot = packageRootMissingDependency();
+      const { output } = runDoctorOn(workspaceHolding(undefined), { packageRoot });
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: `run npm ci in ${packageRoot}`,
+      });
+    });
+
+    test("runs no validator", () => {
+      const scripts = scriptsHoldingValidator("process.exit(1);\n");
+      const { output } = runDoctorOn(workspaceHolding(READY_MANIFEST), {
+        packageRoot: packageRootMissingDependency(),
+        scripts,
+      });
+      assert.doesNotMatch(manifestCheck(output).detail, /manifest\.mjs/);
+    });
+  });
+
+  describe("with a valid manifest", () => {
+    test("reports ok when every lens is ready and the validator has no warning", () => {
+      const workspace = workspaceHolding(READY_MANIFEST);
+      const report = validatorReport(workspace);
+      assert.deepEqual([report.valid, report.warnings], [true, []], "the manifest is not clean");
+      const { status, output } = runDoctorOn(workspace);
+      assert.equal(status, 0);
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "ok",
+        detail: "reveng.yaml is valid",
+      });
+      assert.equal(output.verdict, "ok");
+    });
+
+    describe("with lenses that are not ready", () => {
+      const NOT_READY_MANIFEST = {
+        ...READY_MANIFEST,
+        evidence: {
+          documentation: { paths: ["docs/"] },
+          transcripts: { paths: ["transcripts/"] },
+        },
+        lenses: {
+          domain: ["transcripts"],
+          interaction: ["documentation"],
+          application: [],
+          database: ["documentation"],
+        },
+      };
+      const FILES = { "docs/overview.md": "", "transcripts/interview.vtt": "" };
+
+      test("warns naming each lens that is not ready, with its reason, in lens order", () => {
+        const workspace = workspaceHolding(NOT_READY_MANIFEST, FILES);
+        const { lenses } = validatorReport(workspace);
+        assert.deepEqual(
+          Object.entries(lenses).map(([lens, state]) => [lens, state.ready]),
+          [
+            ["domain", false],
+            ["interaction", true],
+            ["application", false],
+            ["database", true],
+          ],
+        );
+        const { status, output } = runDoctorOn(workspace);
+        assert.equal(status, 0);
+        assert.deepEqual(manifestCheck(output), {
+          name: "manifest",
+          status: "warn",
+          detail: `not ready: domain (${lenses.domain.reason}); application (${lenses.application.reason})`,
+        });
+        assert.equal(output.verdict, "ok");
+      });
+
+      test("names the lenses, not the validator warning, when both exist", () => {
+        const workspace = workspaceHolding(NOT_READY_MANIFEST, FILES);
+        const { warnings } = validatorReport(workspace);
+        assert.ok(warnings.length > 0, "the manifest draws no warning");
+        const { output } = runDoctorOn(workspace);
+        assert.match(manifestCheck(output).detail, /^not ready: /);
+        assert.ok(!manifestCheck(output).detail.includes(warnings[0].message));
+      });
+
+      test("names a lens that the manifest skips", () => {
+        const workspace = workspaceHolding({
+          ...READY_MANIFEST,
+          lenses: { ...ALL_LENSES_READ_DOCUMENTATION, database: [] },
+        });
+        const { lenses } = validatorReport(workspace);
+        const { output } = runDoctorOn(workspace);
+        assert.equal(manifestCheck(output).status, "warn");
+        assert.equal(manifestCheck(output).detail, `not ready: database (${lenses.database.reason})`);
+      });
+    });
+
+    test("warns with the first validator warning when every lens is ready", () => {
+      const workspace = workspaceHolding(
+        {
+          ...READY_MANIFEST,
+          evidence: {
+            documentation: { paths: ["docs/"] },
+            "application-source": { paths: ["src/"] },
+            "database-source": { paths: ["db/"] },
+          },
+        },
+        { "docs/overview.md": "", "src/app.txt": "", "db/schema.txt": "" },
+      );
+      const report = validatorReport(workspace);
+      assert.ok(report.warnings.length >= 2, "the manifest draws fewer than two warnings");
+      assert.ok(Object.values(report.lenses).every((state) => state.ready));
+      const { status, output } = runDoctorOn(workspace);
+      assert.equal(status, 0);
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "warn",
+        detail: describeFinding(report.warnings[0]),
+      });
+      assert.equal(output.verdict, "ok");
+    });
+  });
+
+  describe("with an invalid manifest", () => {
+    test("fails with the error as field and message, and blocks the verdict", () => {
+      const workspace = workspaceHolding({ ...READY_MANIFEST, version: 2 });
+      const { errors } = validatorReport(workspace);
+      assert.equal(errors.length, 1);
+      const { status, output } = runDoctorOn(workspace);
+      assert.equal(status, 0);
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: describeFinding(errors[0]),
+      });
+      assert.match(manifestCheck(output).detail, /^version: /);
+      assert.equal(output.verdict, "blocked");
+    });
+
+    test("names only the first three errors, joined by a semicolon", () => {
+      const workspace = workspaceHolding({
+        ...READY_MANIFEST,
+        version: 2,
+        focus: 7,
+        standards: "docs/standards.md",
+        unknown: true,
+      });
+      const { errors } = validatorReport(workspace);
+      assert.ok(errors.length > 3, "the manifest draws three errors or fewer");
+      const { output } = runDoctorOn(workspace);
+      assert.equal(
+        manifestCheck(output).detail,
+        errors.slice(0, 3).map(describeFinding).join("; "),
+      );
+    });
+
+    test("names both errors when the manifest has two", () => {
+      const workspace = workspaceHolding({ ...READY_MANIFEST, version: 2, focus: 7 });
+      const { errors } = validatorReport(workspace);
+      assert.equal(errors.length, 2);
+      const { output } = runDoctorOn(workspace);
+      assert.equal(manifestCheck(output).detail, errors.map(describeFinding).join("; "));
+    });
+
+    test("fails when reveng.yaml is not a YAML mapping", () => {
+      const workspace = workspaceHolding("- docs/\n- src/\n");
+      const { errors } = validatorReport(workspace);
+      const { output } = runDoctorOn(workspace);
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: errors.map(describeFinding).join("; "),
+      });
+    });
+
+    test("reads the manifest of the workspace named in the request", () => {
+      const clean = workspaceHolding(READY_MANIFEST);
+      const broken = workspaceHolding({ ...READY_MANIFEST, version: 2 });
+      assert.equal(manifestCheck(runDoctorOn(clean).output).status, "ok");
+      assert.equal(manifestCheck(runDoctorOn(broken).output).status, "fail");
+    });
+  });
+
+  describe("when the validator cannot report", () => {
+    const withValidator = (source) =>
+      runDoctorOn(workspaceHolding(READY_MANIFEST), { scripts: scriptsHoldingValidator(source) });
+
+    test("fails with the stderr of a validator that exits non-zero", () => {
+      const { status, output } = withValidator(
+        'process.stderr.write("cannot parse the manifest\\n"); process.exit(3);\n',
+      );
+      assert.equal(status, 0);
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: "cannot parse the manifest",
+      });
+      assert.equal(output.verdict, "blocked");
+    });
+
+    test("fails with the stderr even when the validator also printed a valid report", () => {
+      const { output } = withValidator(
+        'console.log(JSON.stringify({ valid: true, errors: [], warnings: [], lenses: {} }));' +
+          'process.stderr.write("crashed late\\n"); process.exit(1);\n',
+      );
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: "crashed late",
+      });
+    });
+
+    test("names the exit status when a non-zero exit leaves no stderr", () => {
+      const { output } = withValidator("process.exit(3);\n");
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: "manifest.mjs exited with status 3",
+      });
+    });
+
+    test("fails with the spawn error when the validator output exceeds the buffer", () => {
+      const { status, output } = withValidator('process.stdout.write("x".repeat(2 * 1024 * 1024));\n');
+      assert.equal(status, 0);
+      assert.equal(manifestCheck(output).status, "fail");
+      assert.match(manifestCheck(output).detail, /ENOBUFS/);
+    });
+
+    test("names the signal when the validator is killed", () => {
+      const { output } = withValidator('process.kill(process.pid, "SIGKILL");\n');
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "fail",
+        detail: "manifest.mjs exited with SIGKILL",
+      });
+    });
+
+    for (const [label, stdout] of [
+      ["nothing", ""],
+      ["text that is not JSON", "not json"],
+      ["an empty object", "{}"],
+      ["null", "null"],
+      ["an array", "[]"],
+      ["a report without errors", '{"warnings":[],"lenses":{}}'],
+      ["a report without warnings", '{"errors":[],"lenses":{}}'],
+      ["a report without lenses", '{"errors":[],"warnings":[]}'],
+      ["a report whose lenses is null", '{"errors":[],"warnings":[],"lenses":null}'],
+    ]) {
+      test(`fails when the validator exits 0 and prints ${label}`, () => {
+        const { status, output } = withValidator(`process.stdout.write(${JSON.stringify(stdout)});\n`);
+        assert.equal(status, 0);
+        assert.deepEqual(manifestCheck(output), {
+          name: "manifest",
+          status: "fail",
+          detail: "manifest.mjs printed no JSON",
+        });
+        assert.equal(output.verdict, "blocked");
+      });
+    }
+
+    test("names the stderr when the validator exits 0 and prints no JSON", () => {
+      const { output } = withValidator(
+        'process.stderr.write("no output today\\n"); console.log("not json");\n',
+      );
+      assert.equal(manifestCheck(output).detail, "no output today");
+    });
+
+    test("gives the validator the workspace in its request", () => {
+      const workspace = workspaceHolding(READY_MANIFEST);
+      const scripts = scriptsHoldingValidator(
+        'import { readFileSync } from "node:fs";\n' +
+          'process.stderr.write(readFileSync(0, "utf8")); process.exit(1);\n',
+      );
+      const { output } = runDoctorOn(workspace, { scripts });
+      assert.deepEqual(JSON.parse(manifestCheck(output).detail), { workspace });
+    });
+
+    test("runs manifest.mjs from the scripts directory of the request", () => {
+      const scripts = scriptsHoldingValidator(
+        'console.log(JSON.stringify({ valid: true, errors: [], warnings: [], lenses: {} }));\n',
+      );
+      const { output } = runDoctorOn(workspaceHolding(READY_MANIFEST), { scripts });
+      assert.deepEqual(manifestCheck(output), {
+        name: "manifest",
+        status: "ok",
+        detail: "reveng.yaml is valid",
+      });
+    });
+
+    test("fails when the scripts directory holds no manifest.mjs", () => {
+      const { output } = runDoctorOn(workspaceHolding(READY_MANIFEST), {
+        scripts: mkdtempSync(join(dir, "scripts-")),
+      });
+      assert.equal(manifestCheck(output).status, "fail");
+      assert.match(manifestCheck(output).detail, /manifest\.mjs/);
+    });
+
+    test("fails without throwing when the request names no scripts directory", () => {
+      const { status, output } = runDoctor({
+        packageRoot: repositoryRoot,
+        workspace: workspaceHolding(READY_MANIFEST),
+      });
+      assert.equal(status, 0);
+      assert.equal(manifestCheck(output).status, "fail");
+      assert.equal(output.verdict, "blocked");
+    });
   });
 });
 
