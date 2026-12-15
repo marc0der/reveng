@@ -13,6 +13,7 @@ const EVIDENCE_KINDS = [
   "database-source",
 ];
 const KIND_KEYS = ["paths", "prepared"];
+const KINDS_READ_ONLY_PREPARED = ["screenshots", "transcripts"];
 const LENS_NAMES = ["domain", "interaction", "application", "database"];
 const OUTPUT_ENDINGS = { analyses: "/", prd: ".md", features: "/" };
 const OUTPUT_KEYS = Object.keys(OUTPUT_ENDINGS);
@@ -158,11 +159,35 @@ function checkManifest(manifest) {
   return errors;
 }
 
-function lensStates(errors) {
-  if (errors.length === 0) return {};
-  return Object.fromEntries(
-    LENS_NAMES.map((lens) => [lens, { ready: false, reason: "the manifest is not valid" }]),
+function lensState(kinds, evidence) {
+  if (kinds.length === 0) return { ready: false, reason: "the manifest skips this lens" };
+  const distinctKinds = [...new Set(kinds)];
+  const unprepared = distinctKinds.filter(
+    (kind) =>
+      KINDS_READ_ONLY_PREPARED.includes(kind) && (evidence[kind].prepared ?? []).length === 0,
   );
+  if (unprepared.length > 0) {
+    return { ready: false, reason: `${unprepared.join(" and ")} must be prepared first` };
+  }
+  return { ready: true, reason: `reads ${distinctKinds.join(", ")}` };
+}
+
+function lensStates(manifest, errors) {
+  return Object.fromEntries(
+    LENS_NAMES.map((lens) => [
+      lens,
+      errors.length > 0
+        ? { ready: false, reason: "the manifest is not valid" }
+        : lensState(manifest.lenses[lens], manifest.evidence),
+    ]),
+  );
+}
+
+function checkUnreadKinds(manifest) {
+  const readKinds = new Set(LENS_NAMES.flatMap((lens) => manifest.lenses[lens]));
+  return Object.keys(manifest.evidence)
+    .filter((kind) => !readKinds.has(kind))
+    .map((kind) => problem(`evidence.${kind}`, "no lens reads this kind"));
 }
 
 const request = JSON.parse(readFileSync(0, "utf8"));
@@ -172,6 +197,12 @@ const { manifest, errors: readErrors } = readManifest(
   manifestPath,
 );
 const errors = manifest === undefined ? readErrors : checkManifest(manifest);
+const warnings = errors.length === 0 ? checkUnreadKinds(manifest) : [];
 console.log(
-  JSON.stringify({ valid: errors.length === 0, errors, warnings: [], lenses: lensStates(errors) }),
+  JSON.stringify({
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    lenses: lensStates(manifest, errors),
+  }),
 );
