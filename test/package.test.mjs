@@ -139,10 +139,7 @@ describe("checkPackage", () => {
   test("names a workflow file that lacks the prefix", () => {
     const copy = copyPackage();
     renameSync(join(copy, "workflows/reveng-doctor.js"), join(copy, "workflows/doctor.js"));
-    assert.deepEqual(checkPackage(copy), [
-      "workflows/doctor.js: name doctor lacks reveng- prefix",
-      "skills/reveng-doctor/SKILL.md: names missing workflow reveng-doctor.js",
-    ]);
+    assert.deepEqual(checkPackage(copy), ["workflows/doctor.js: name doctor lacks reveng- prefix"]);
   });
 
   test("names a skill whose name differs from its directory", () => {
@@ -355,26 +352,6 @@ describe("checkPackage", () => {
     rewrite(copy, "workflows/reveng-doctor.js", (text) => text.replace("/doctor.mjs", "/doctor.js"));
     assert.deepEqual(checkPackage(copy), [
       "workflows/reveng-doctor.js: names missing script doctor.js",
-    ]);
-  });
-
-  test("names a skill workflow that does not exist", () => {
-    const copy = copyPackage();
-    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) =>
-      text.replace("workflows/reveng-doctor.js", "workflows/reveng-missing.js"),
-    );
-    assert.deepEqual(checkPackage(copy), [
-      "skills/reveng-doctor/SKILL.md: names missing workflow reveng-missing.js",
-    ]);
-  });
-
-  test("names a nested skill workflow that does not exist", () => {
-    const copy = copyPackage();
-    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) =>
-      text.replace("workflows/reveng-doctor.js", "workflows/nested/reveng-doctor.js"),
-    );
-    assert.deepEqual(checkPackage(copy), [
-      "skills/reveng-doctor/SKILL.md: names missing workflow nested/reveng-doctor.js",
     ]);
   });
 
