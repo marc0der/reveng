@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { describe, test } from "node:test";
-import { createFakePi, createTimerSpy } from "./lib/fake-pi.mjs";
+import { createFakePi, createTimerSpy, fakeContext } from "./lib/fake-pi.mjs";
 
 const REQUEST_CHANNEL = "subagents:rpc:v1:request";
 
@@ -153,5 +156,52 @@ describe("createTimerSpy", () => {
     spy.fire(timer);
     assert.equal(calls, 1);
     assert.deepEqual(spy.activeTimers(), []);
+  });
+});
+
+describe("fakeContext", () => {
+  test("has no UI by default, and a UI when asked for one", () => {
+    assert.equal(fakeContext().hasUI, false);
+    assert.equal(fakeContext({ hasUI: true }).hasUI, true);
+  });
+
+  test("gives each context its own absolute working directory that holds a .git directory", () => {
+    const first = fakeContext();
+    const second = fakeContext();
+    assert.notEqual(first.cwd, second.cwd);
+    assert.ok(isAbsolute(first.cwd));
+    assert.ok(statSync(join(first.cwd, ".git")).isDirectory());
+  });
+
+  test("gives each context its own session manager", () => {
+    const first = fakeContext();
+    assert.equal(typeof first.sessionManager, "object");
+    assert.notEqual(first.sessionManager, fakeContext().sessionManager);
+  });
+
+  test("counts its abort calls, even when abort is called without the context", () => {
+    const context = fakeContext();
+    assert.equal(context.abortCount, 0);
+    context.abort();
+    const { abort } = context;
+    abort();
+    assert.equal(context.abortCount, 2);
+  });
+
+  test("counts the aborts of each context apart", () => {
+    const first = fakeContext();
+    const second = fakeContext();
+    first.abort();
+    assert.equal(second.abortCount, 0);
+  });
+
+  test("removes the working directories when the process exits", () => {
+    const probe = `
+      import { fakeContext } from ${JSON.stringify(new URL("./lib/fake-pi.mjs", import.meta.url).href)};
+      process.stdout.write(fakeContext().cwd);
+    `;
+    const { stdout } = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { encoding: "utf8" });
+    assert.notEqual(stdout, "");
+    assert.equal(existsSync(stdout), false);
   });
 });
