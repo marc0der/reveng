@@ -1,4 +1,4 @@
-// Trigger skill: reveng-doctor. Expects args: scripts, packageRoot, workspace.
+// Started by the /reveng-doctor command. Expects args: scripts, packageRoot, workspace.
 let step;
 try {
   step = await runs.run("doctor", {
