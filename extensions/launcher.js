@@ -7,6 +7,7 @@ const RPC_VERSION = 1;
 const RPC_REQUEST_CHANNEL = "subagents:rpc:v1:request";
 const RPC_REPLY_CHANNEL_PREFIX = "subagents:rpc:v1:reply:";
 const ASYNC_COMPLETE_EVENT = "subagent:async-complete";
+const IDLE_WAKE_RESERVATIONS = Symbol.for("pi.idle-wake.v1");
 
 const GLOBAL_TIMERS = { setTimeout, clearTimeout };
 const PING_TIMEOUT_MS = 5000;
@@ -65,6 +66,16 @@ function resultOf(completion) {
   return result;
 }
 
+function reservationOf(sessionManager) {
+  const reservations = (globalThis[IDLE_WAKE_RESERVATIONS] ??= new WeakMap());
+  const sessionId = sessionManager.getSessionId();
+  const current = reservations.get(sessionManager);
+  if (current?.sessionId === sessionId) return current;
+  const next = { sessionId };
+  reservations.set(sessionManager, next);
+  return next;
+}
+
 export function createLauncher(pi, options = {}) {
   const resolved = {
     timers: options.timers ?? GLOBAL_TIMERS,
@@ -74,14 +85,36 @@ export function createLauncher(pi, options = {}) {
   };
   const rpc = createRpc(pi, resolved.timers);
 
+  const ownRunIds = new Set();
+  let latestSessionManager;
+  let latestTaken;
+
+  function release(taken) {
+    if (taken.reservation.sentAt === taken.sentAt) taken.reservation.sentAt = undefined;
+  }
+
+  function reserve() {
+    const reservation = reservationOf(latestSessionManager);
+    const taken = { reservation, sentAt: Date.now() };
+    reservation.sentAt = taken.sentAt;
+    latestTaken = taken;
+    resolved.timers.setTimeout(() => release(taken), resolved.releaseMs).unref();
+  }
+
+  pi.on("agent_start", () => {
+    if (latestTaken !== undefined) release(latestTaken);
+  });
+
   const awaitedCompletions = new Map();
   pi.events.on(ASYNC_COMPLETE_EVENT, (completion) => {
+    if (ownRunIds.has(completion?.parentWorkflowRunId)) reserve();
     const resolveCompletion = awaitedCompletions.get(completion?.runId);
     awaitedCompletions.delete(completion?.runId);
     resolveCompletion?.(completion);
   });
 
   async function launch(stage, ctx) {
+    latestSessionManager = ctx.sessionManager;
     const gitRoot = findGitRoot(ctx.cwd);
     if (gitRoot !== undefined && gitRoot !== realpathSync(ctx.cwd)) {
       return blocked("workspace", `start pi at ${gitRoot}`);
@@ -101,6 +134,7 @@ export function createLauncher(pi, options = {}) {
     );
     const runId = runIdOf(reply);
     if (runId === undefined) return blocked("spawn", describeSpawnFailure(reply));
+    ownRunIds.add(runId);
     const completion = new Promise((resolveCompletion) => awaitedCompletions.set(runId, resolveCompletion));
     let limitTimer;
     const limitReached = new Promise((resolveLimit) => {
@@ -109,6 +143,7 @@ export function createLauncher(pi, options = {}) {
     try {
       const outcome = await Promise.race([completion, limitReached]);
       if (outcome !== LIMIT_REACHED) return resultOf(outcome);
+      reserve();
       const stopReply = await rpc("stop", { runId }, resolved.stopTimeoutMs);
       return blocked("timeout", describeTimeout(stage.timeLimitMs, stopReply));
     } finally {
