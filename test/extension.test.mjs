@@ -6,7 +6,7 @@ import reveng from "../extensions/index.js";
 import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR } from "../extensions/paths.js";
 import { RESULT_ENTRY_TYPE } from "../extensions/report.js";
 import { STAGES } from "../extensions/stages.js";
-import { createFakePi, fakeContext } from "./lib/fake-pi.mjs";
+import { createFakePi, customEntry, fakeContext } from "./lib/fake-pi.mjs";
 
 const COMPLETE_CHANNEL = "subagent:async-complete";
 
@@ -119,6 +119,20 @@ describe("reveng-doctor command", () => {
     pi.events.emit(COMPLETE_CHANNEL, completed(VERDICT));
     await run;
     assert.deepEqual(pi.entries, [{ type: RESULT_ENTRY_TYPE, data: { ...VERDICT, runId: "run-doctor" } }]);
+  });
+
+  test("lets a newly loaded extension drop the notices of the run that the entry names", async () => {
+    const first = loaded();
+    const run = first.commands.get("reveng-doctor").handler("", fakeContext({ hasUI: true }));
+    await settle();
+    first.events.emit(COMPLETE_CHANNEL, completed(VERDICT));
+    await run;
+    const entries = first.entries.map(({ type, data }) => customEntry(type, data));
+    const second = loaded();
+    second.handlers.get("session_start")[0]({ type: "session_start", reason: "reload" }, fakeContext({ entries }));
+    const notice = (runId) => ({ role: "custom", customType: "subagent-notify", details: { runs: [{ runId }] } });
+    assert.deepEqual(second.handlers.get("context")[0]({ messages: [notice("run-doctor")] }), { messages: [] });
+    assert.equal(second.handlers.get("context")[0]({ messages: [notice("run-other")] }), undefined);
   });
 
   test("reports a refused spawn as a blocked spawn check", async () => {
