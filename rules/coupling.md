@@ -20,10 +20,11 @@ only a declared path that is missing, not an undeclared directory.
 
 ## RULE-008: Smoke-run resource changes
 
-Smoke-run every change under `skills/`, `agents/` or `workflows/` before its commit, and set
-`testedWith` in `package.json` to the pi and pi-subagents versions of that run in the same commit.
-*Why:* a model-free test cannot show that pi still loads the resource, and `testedWith` is the
-only record of the versions that did.
+Smoke-run every change under `skills/`, `agents/`, `workflows/` or `extensions/` before its
+commit, and set `testedWith` in `package.json` to the pi and pi-subagents versions of that run in
+the same commit.
+*Why:* a model-free test cannot show that pi still loads the resource or the extension, and
+`testedWith` is the only record of the versions that did.
 
 ## RULE-009: Scripts change with their tests
 
