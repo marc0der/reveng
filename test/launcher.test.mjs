@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { isAbsolute, join } from "node:path";
-import { describe, test } from "node:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { after, describe, test } from "node:test";
 import { createLauncher, createRpc } from "../extensions/launcher.js";
-import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR } from "../extensions/paths.js";
+import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR, findGitRoot } from "../extensions/paths.js";
 import { createFakePi, createTimerSpy, fakeContext } from "./lib/fake-pi.mjs";
 
 const REQUEST_CHANNEL = "subagents:rpc:v1:request";
@@ -222,6 +224,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 function launching({ stage = STAGE, ctx = fakeContext(), runId = "run-1", options } = {}) {
   const pi = createFakePi();
+  pi.answer("ping", () => ({ success: true, data: {} }));
   pi.answer("spawn", () => ({ success: true, data: { details: { runId } } }));
   const launcher = createLauncher(pi, options);
   return { pi, ctx, runId, launcher, pending: launcher.launch(stage, ctx) };
@@ -301,6 +304,7 @@ describe("launch result", () => {
   test("gives each of two concurrent launches the completion of its own run", async () => {
     const pi = createFakePi();
     const runIds = ["run-1", "run-2"];
+    pi.answer("ping", () => ({ success: true, data: {} }));
     pi.answer("spawn", () => ({ success: true, data: { details: { runId: runIds.shift() } } }));
     const launcher = createLauncher(pi);
     const first = launcher.launch(STAGE, fakeContext());
@@ -351,6 +355,7 @@ describe("launch result", () => {
 describe("launch spawn failure", () => {
   function launchingWithReply(reply) {
     const pi = createFakePi();
+    pi.answer("ping", () => ({ success: true, data: {} }));
     pi.answer("spawn", () => reply);
     const launcher = createLauncher(pi);
     return { pi, pending: launcher.launch(STAGE, fakeContext()) };
@@ -395,10 +400,12 @@ describe("launch spawn failure", () => {
 
   test("reports a blocked spawn check when pi-subagents does not reply", async () => {
     const pi = createFakePi();
+    pi.answer("ping", () => ({ success: true, data: {} }));
     const timers = createTimerSpy();
     const pending = createLauncher(pi, { timers }).launch(STAGE, fakeContext());
-    assert.deepEqual(timers.timers.map((timer) => timer.ms), [10000]);
-    timers.fire(timers.timers[0]);
+    await settle();
+    assert.deepEqual(timers.timers.map((timer) => timer.ms), [5000, 10000]);
+    timers.fire(timers.timers[1]);
     assert.deepEqual(await pending, blockedBy("spawn", "no_reply: pi-subagents did not answer spawn within 10000 ms"));
   });
 });
@@ -425,6 +432,7 @@ describe("launch completion listener", () => {
 
   test("awaits no run after a refused spawn", async () => {
     const pi = createFakePi();
+    pi.answer("ping", () => ({ success: true, data: {} }));
     pi.answer("spawn", () => ({ success: false, error: { code: "invalid_params", message: "no" } }));
     const launcher = createLauncher(pi);
     await launcher.launch(STAGE, fakeContext());
@@ -441,5 +449,162 @@ describe("launch completion listener", () => {
     await pending;
     assert.equal(pi.totalListenerCount(), 1);
     assert.deepEqual(timers.activeTimers(), []);
+  });
+});
+
+const requestMethods = (pi) => pi.requests.map((request) => request.method);
+
+describe("launch ping", () => {
+  test("sends ping before spawn, and nothing else", async () => {
+    const { pi, runId, pending } = launching();
+    assert.deepEqual(requestMethods(pi), ["ping"]);
+    await settle();
+    assert.deepEqual(requestMethods(pi), ["ping", "spawn"]);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("arms the ping timer with pingTimeoutMs, then the spawn timer", async () => {
+    const timers = createTimerSpy();
+    const { pi, runId, pending } = launching({ options: { timers, pingTimeoutMs: 1234 } });
+    await settle();
+    assert.deepEqual(timers.timers.map((timer) => timer.ms), [1234, 10000]);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("sends no spawn while the ping has no reply", async () => {
+    const pi = createFakePi();
+    const timers = createTimerSpy();
+    const pending = createLauncher(pi, { timers }).launch(STAGE, fakeContext());
+    await settle();
+    assert.deepEqual(requestMethods(pi), ["ping"]);
+    assert.equal(await isPending(pending), true);
+    timers.fire(timers.timers[0]);
+    await pending;
+  });
+
+  test("reports pi-subagents as not installed when the ping has no reply, and sends no spawn", async () => {
+    const pi = createFakePi();
+    const timers = createTimerSpy();
+    const launcher = createLauncher(pi, { timers });
+    const pending = launcher.launch(STAGE, fakeContext());
+    timers.fire(timers.timers[0]);
+    assert.deepEqual(await pending, blockedBy("pi-subagents", "pi-subagents is not installed"));
+    assert.deepEqual(requestMethods(pi), ["ping"]);
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+    assert.equal(pi.totalListenerCount(), 1);
+    assert.deepEqual(timers.activeTimers(), []);
+  });
+
+  test("goes on to spawn when the ping reply is a refusal", async () => {
+    const pi = createFakePi();
+    pi.answer("ping", () => ({ success: false, error: { code: "busy", message: "no" } }));
+    pi.answer("spawn", () => ({ success: false, error: { code: "invalid_params", message: "workflow is missing" } }));
+    const result = await createLauncher(pi).launch(STAGE, fakeContext());
+    assert.deepEqual(requestMethods(pi), ["ping", "spawn"]);
+    assert.deepEqual(result, blockedBy("spawn", "invalid_params: workflow is missing"));
+  });
+});
+
+describe("launch git root guard", () => {
+  const directories = [];
+
+  after(() => {
+    for (const directory of directories) rmSync(directory, { recursive: true, force: true });
+  });
+
+  function temporaryDirectory() {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "reveng-guard-")));
+    directories.push(directory);
+    return directory;
+  }
+
+  function contextAt(relativePath) {
+    const ctx = fakeContext();
+    const root = ctx.cwd;
+    ctx.cwd = join(root, relativePath);
+    mkdirSync(ctx.cwd, { recursive: true });
+    return { ctx, root };
+  }
+
+  function writeGitFile(directory) {
+    writeFileSync(join(directory, ".git"), "gitdir: /elsewhere/.git/worktrees/w\n");
+  }
+
+  async function launchedBelowRoot(ctx) {
+    const pi = createFakePi();
+    const timers = createTimerSpy();
+    pi.answer("ping", () => ({ success: true, data: {} }));
+    const launcher = createLauncher(pi, { timers });
+    const result = await launcher.launch(STAGE, ctx);
+    return { pi, timers, launcher, result };
+  }
+
+  test("reports a blocked workspace check that names the Git root when cwd is below it", async () => {
+    const { ctx, root } = contextAt("packages/app");
+    const { result } = await launchedBelowRoot(ctx);
+    assert.deepEqual(result, blockedBy("workspace", `start pi at ${root}`));
+  });
+
+  test("sends no ping and no spawn, and arms no timer, below the Git root", async () => {
+    const { ctx } = contextAt("packages");
+    const { pi, timers, launcher } = await launchedBelowRoot(ctx);
+    assert.deepEqual(pi.requests, []);
+    assert.deepEqual(timers.timers, []);
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+    assert.equal(pi.totalListenerCount(), 1);
+  });
+
+  test("names the nearest Git root when repositories are nested", async () => {
+    const { ctx, root } = contextAt("outer/inner/src");
+    mkdirSync(join(root, "outer/inner/.git"));
+    const { result } = await launchedBelowRoot(ctx);
+    assert.deepEqual(result, blockedBy("workspace", `start pi at ${join(root, "outer/inner")}`));
+  });
+
+  test("names the real Git root when cwd is a symbolic link to a directory below it", async () => {
+    const { ctx, root } = contextAt("packages");
+    const link = join(temporaryDirectory(), "app-link");
+    symlinkSync(ctx.cwd, link);
+    ctx.cwd = link;
+    const { pi, result } = await launchedBelowRoot(ctx);
+    assert.deepEqual(result, blockedBy("workspace", `start pi at ${root}`));
+    assert.deepEqual(pi.requests, []);
+  });
+
+  test("goes on to ping and spawn when cwd is a symbolic link to the Git root", async () => {
+    const ctx = fakeContext();
+    const link = join(temporaryDirectory(), "root-link");
+    symlinkSync(ctx.cwd, link);
+    ctx.cwd = link;
+    const pi = createFakePi();
+    pi.answer("ping", () => ({ success: true, data: {} }));
+    pi.answer("spawn", () => ({ success: false, error: { code: "busy", message: "no" } }));
+    const result = await createLauncher(pi).launch(STAGE, ctx);
+    assert.deepEqual(requestMethods(pi), ["ping", "spawn"]);
+    assert.equal(pi.requests[1].params.cwd, link);
+    assert.deepEqual(result, blockedBy("spawn", "busy: no"));
+  });
+
+  test("goes on to ping and spawn when cwd holds .git as a file", async () => {
+    const root = temporaryDirectory();
+    writeGitFile(root);
+    const pi = createFakePi();
+    pi.answer("ping", () => ({ success: true, data: {} }));
+    pi.answer("spawn", () => ({ success: false, error: { code: "busy", message: "no" } }));
+    await createLauncher(pi).launch(STAGE, { ...fakeContext(), cwd: root });
+    assert.deepEqual(requestMethods(pi), ["ping", "spawn"]);
+  });
+
+  test("goes on to ping and spawn outside any Git repository, with cwd as the workspace", async (t) => {
+    const directory = temporaryDirectory();
+    if (findGitRoot(directory) !== undefined) return t.skip("the temporary directory lies inside a Git repository");
+    const pi = createFakePi();
+    pi.answer("ping", () => ({ success: true, data: {} }));
+    pi.answer("spawn", () => ({ success: false, error: { code: "busy", message: "no" } }));
+    await createLauncher(pi).launch(STAGE, { ...fakeContext(), cwd: directory });
+    assert.deepEqual(requestMethods(pi), ["ping", "spawn"]);
+    assert.equal(pi.requests[1].params.cwd, directory);
   });
 });

@@ -19,6 +19,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 function loaded() {
   const pi = createFakePi();
+  pi.answer("ping", () => ({ success: true, data: {} }));
   pi.answer("spawn", () => ({ success: true, data: { details: { runId: "run-doctor" } } }));
   reveng(pi);
   return pi;

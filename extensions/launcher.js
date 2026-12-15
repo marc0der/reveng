@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR } from "./paths.js";
+import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR, findGitRoot } from "./paths.js";
 
 const RPC_VERSION = 1;
 const RPC_REQUEST_CHANNEL = "subagents:rpc:v1:request";
@@ -75,6 +76,13 @@ export function createLauncher(pi, options = {}) {
   });
 
   async function launch(stage, ctx) {
+    const gitRoot = findGitRoot(ctx.cwd);
+    if (gitRoot !== undefined && gitRoot !== realpathSync(ctx.cwd)) {
+      return blocked("workspace", `start pi at ${gitRoot}`);
+    }
+    if ((await rpc("ping", undefined, resolved.pingTimeoutMs)) === undefined) {
+      return blocked("pi-subagents", "pi-subagents is not installed");
+    }
     const reply = await rpc(
       "spawn",
       {
