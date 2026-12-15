@@ -78,8 +78,8 @@ describe("checkPackage", () => {
 
   test("names a skill without frontmatter", () => {
     const copy = copyPackage();
-    writeFileSync(join(copy, "skills/reveng-doctor/SKILL.md"), "No frontmatter here.\n");
-    assert.deepEqual(checkPackage(copy), ["skills/reveng-doctor/SKILL.md: no frontmatter"]);
+    writeFileSync(join(copy, "skills/reveng-init/SKILL.md"), "No frontmatter here.\n");
+    assert.deepEqual(checkPackage(copy), ["skills/reveng-init/SKILL.md: no frontmatter"]);
   });
 
   test("names an agent without frontmatter", () => {
@@ -93,8 +93,8 @@ describe("checkPackage", () => {
 
   test("names a skill without a name", () => {
     const copy = copyPackage();
-    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) => text.replace(/^name:.*\n/m, ""));
-    assert.deepEqual(checkPackage(copy), ["skills/reveng-doctor/SKILL.md: no name"]);
+    rewrite(copy, "skills/reveng-init/SKILL.md", (text) => text.replace(/^name:.*\n/m, ""));
+    assert.deepEqual(checkPackage(copy), ["skills/reveng-init/SKILL.md: no name"]);
   });
 
   test("names an agent without a description", () => {
@@ -114,8 +114,8 @@ describe("checkPackage", () => {
 
   test("names a skill without a description", () => {
     const copy = copyPackage();
-    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) => text.replace(/^description:.*\n/m, ""));
-    assert.deepEqual(checkPackage(copy), ["skills/reveng-doctor/SKILL.md: no description"]);
+    rewrite(copy, "skills/reveng-init/SKILL.md", (text) => text.replace(/^description:.*\n/m, ""));
+    assert.deepEqual(checkPackage(copy), ["skills/reveng-init/SKILL.md: no description"]);
   });
 
   test("names an agent whose name lacks the prefix", () => {
@@ -129,11 +129,11 @@ describe("checkPackage", () => {
 
   test("names a skill whose directory and name lack the prefix", () => {
     const copy = copyPackage();
-    renameSync(join(copy, "skills/reveng-doctor"), join(copy, "skills/doctor"));
-    rewrite(copy, "skills/doctor/SKILL.md", (text) =>
-      text.replace(/^name:.*$/m, "name: doctor"),
+    renameSync(join(copy, "skills/reveng-init"), join(copy, "skills/init"));
+    rewrite(copy, "skills/init/SKILL.md", (text) =>
+      text.replace(/^name:.*$/m, "name: init"),
     );
-    assert.deepEqual(checkPackage(copy), ["skills/doctor/SKILL.md: name doctor lacks reveng- prefix"]);
+    assert.deepEqual(checkPackage(copy), ["skills/init/SKILL.md: name init lacks reveng- prefix"]);
   });
 
   test("names a workflow file that lacks the prefix", () => {
@@ -147,11 +147,11 @@ describe("checkPackage", () => {
 
   test("names a skill whose name differs from its directory", () => {
     const copy = copyPackage();
-    rewrite(copy, "skills/reveng-doctor/SKILL.md", (text) =>
+    rewrite(copy, "skills/reveng-init/SKILL.md", (text) =>
       text.replace(/^name:.*$/m, "name: reveng-other"),
     );
     assert.deepEqual(checkPackage(copy), [
-      "skills/reveng-doctor/SKILL.md: name reveng-other differs from directory reveng-doctor",
+      "skills/reveng-init/SKILL.md: name reveng-other differs from directory reveng-init",
     ]);
   });
 
@@ -394,12 +394,12 @@ describe("checkPackage", () => {
 
   test("names a nested skill whose name lacks the prefix", () => {
     const copy = copyPackage();
-    cpSync(join(copy, "skills/reveng-doctor"), join(copy, "skills/group/doctor"), { recursive: true });
-    rewrite(copy, "skills/group/doctor/SKILL.md", (text) =>
-      text.replace(/^name:.*$/m, "name: doctor"),
+    cpSync(join(copy, "skills/reveng-init"), join(copy, "skills/group/init"), { recursive: true });
+    rewrite(copy, "skills/group/init/SKILL.md", (text) =>
+      text.replace(/^name:.*$/m, "name: init"),
     );
     assert.deepEqual(checkPackage(copy), [
-      "skills/group/doctor/SKILL.md: name doctor lacks reveng- prefix",
+      "skills/group/init/SKILL.md: name init lacks reveng- prefix",
     ]);
   });
 
