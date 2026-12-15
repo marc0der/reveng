@@ -8,6 +8,9 @@ const RPC_REQUEST_CHANNEL = "subagents:rpc:v1:request";
 const RPC_REPLY_CHANNEL_PREFIX = "subagents:rpc:v1:reply:";
 const ASYNC_COMPLETE_EVENT = "subagent:async-complete";
 const IDLE_WAKE_RESERVATIONS = Symbol.for("pi.idle-wake.v1");
+const NOTICE_TYPE = "subagent-notify";
+const CHILD_NOTICE_TYPE = "subagent-incremental-child-notify";
+const WORKFLOW_RUN_PREFIX = "Workflow run: ";
 
 const GLOBAL_TIMERS = { setTimeout, clearTimeout };
 const PING_TIMEOUT_MS = 5000;
@@ -66,6 +69,15 @@ function resultOf(completion) {
   return result;
 }
 
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((part) => typeof part?.text === "string")
+    .map((part) => part.text)
+    .join("\n");
+}
+
 function reservationOf(sessionManager) {
   const reservations = (globalThis[IDLE_WAKE_RESERVATIONS] ??= new WeakMap());
   const sessionId = sessionManager.getSessionId();
@@ -103,6 +115,26 @@ export function createLauncher(pi, options = {}) {
 
   pi.on("agent_start", () => {
     if (latestTaken !== undefined) release(latestTaken);
+  });
+
+  function isOwnNotice(message) {
+    if (message?.customType === NOTICE_TYPE) {
+      const runs = message.details?.runs;
+      return Array.isArray(runs) && runs.length > 0 && runs.every((run) => ownRunIds.has(run?.runId));
+    }
+    if (message?.customType === CHILD_NOTICE_TYPE) {
+      const line = textOf(message.content)
+        .split("\n")
+        .find((candidate) => candidate.startsWith(WORKFLOW_RUN_PREFIX));
+      return line !== undefined && ownRunIds.has(line.slice(WORKFLOW_RUN_PREFIX.length));
+    }
+    return false;
+  }
+
+  pi.on("context", (event) => {
+    const messages = event.messages.filter((message) => !isOwnNotice(message));
+    // An unchanged list lets pi keep the cached prefix of the prompt.
+    return messages.length === event.messages.length ? undefined : { messages };
   });
 
   const awaitedCompletions = new Map();
