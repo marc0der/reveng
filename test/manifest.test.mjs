@@ -635,7 +635,7 @@ describe("manifest outputs mapping", () => {
 
   test("accepts the default outputs and other directories and .md files", () => {
     assert.deepEqual(validate(WELL_FORMED).errors, []);
-    const other = { analyses: "out/a/", prd: "docs/product.md", features: "out/f/" };
+    const other = { analyses: "out/a/", prd: "out/product.md", features: "out/f/" };
     assert.deepEqual(withOutputs(other).errors, []);
   });
 
@@ -840,8 +840,11 @@ function manifestOutput(files, fields) {
   return runManifest({ ...files, "reveng.yaml": manifest }).output;
 }
 
+const HIDDEN_DIRECTORIES = { analyses: ".out/analyses/", features: ".out/features/" };
+const HIDDEN_OUTPUTS = { ...HIDDEN_DIRECTORIES, prd: ".out/PRD.md" };
+
 function selectionOutput(files, evidence) {
-  return manifestOutput(files, { evidence });
+  return manifestOutput(files, { evidence, outputs: HIDDEN_OUTPUTS });
 }
 
 function noFileMatches(field, entry) {
@@ -1771,5 +1774,288 @@ describe("manifest unprepared evidence warning", () => {
     const output = manifestOutput(files, { evidence, lenses, extra: 1 });
     assert.equal(output.valid, false);
     assert.deepEqual(output.warnings, []);
+  });
+});
+
+function couldSelect(entry, outputKey, field = PATHS_FIELD) {
+  const message = `${entry} could select a file that reveng writes to outputs.${outputKey}`;
+  return { field, message };
+}
+
+function overlapOutput(entries, outputs, files = { "docs/a.md": "x" }) {
+  return manifestOutput(files, { ...evidencePaths(...entries), ...outputsWith(outputs) });
+}
+
+describe("manifest evidence entries that could select outputs", () => {
+  const ANALYSES_IN_DOCS = { ...HIDDEN_OUTPUTS, analyses: "docs/reveng/" };
+
+  const COULD_SELECT_ANALYSES = [
+    ["a ** below the parent directory", "docs/**", { "docs/a.md": "x" }],
+    ["a ** that ends in a file pattern", "docs/**/*.html", { "docs/a.html": "x" }],
+    ["a ** before a file name", "docs/**/x.md", { "docs/a/x.md": "x" }],
+    ["a leading ** and a file pattern", "**/*.md", { "docs/a.md": "x" }],
+    ["a * that stands for the output directory", "docs/*/*.md", { "docs/x/a.md": "x" }],
+    ["a pattern that reaches deeper than the output", "docs/*/*/*.md", { "docs/x/y/a.md": "x" }],
+    ["a * inside the name of the output directory", "docs/re*/a.md", { "docs/rex/a.md": "x" }],
+    ["a ? inside the name of the output directory", "docs/rev?ng/**", { "docs/revxng/a.md": "x" }],
+    ["an ancestor directory", "docs", { "docs/a.md": "x" }],
+    ["an ancestor directory that ends in a slash", "docs/", { "docs/a.md": "x" }],
+    ["the output directory", "docs/reveng/", { "docs/reveng/a.md": "x" }],
+    ["a file below the output directory", "docs/reveng/a.md", { "docs/reveng/a.md": "x" }],
+    ["a glob below the output directory", "docs/reveng/*.md", { "docs/reveng/a.md": "x" }],
+    ["a deep file below the output directory", "docs/reveng/x/y.md", { "docs/reveng/x/y.md": "x" }],
+    [
+      "a path that a .. segment turns into the output directory",
+      "docs/x/../reveng/",
+      { "docs/reveng/a.md": "x" },
+    ],
+    ["the workspace root", ".", { "docs/a.md": "x" }],
+    ["the workspace root with a slash", "./", { "docs/a.md": "x" }],
+  ];
+  for (const [name, entry, files] of COULD_SELECT_ANALYSES) {
+    test(`reports an entry that is ${name}`, () => {
+      const output = overlapOutput([entry], ANALYSES_IN_DOCS, files);
+      assert.deepEqual(output.errors, [couldSelect(entry, "analyses")]);
+      assert.equal(output.valid, false);
+    });
+  }
+
+  const CANNOT_SELECT_ANALYSES = [
+    ["a * that stands for the files of the parent directory", "docs/*", { "docs/a.md": "x" }],
+    ["a file pattern of the parent directory", "docs/*.md", { "docs/a.md": "x" }],
+    ["a file of the parent directory", "docs/a.md", { "docs/a.md": "x" }],
+    ["a directory that continues the name", "docs/reveng-old/", { "docs/reveng-old/a": "x" }],
+    ["a directory that starts the output name", "docs/rev/", { "docs/rev/a": "x" }],
+    ["a file named like the output directory", "docs/reveng.md", { "docs/reveng.md": "x" }],
+    ["a sibling directory", "other/**", { "other/a.md": "x" }],
+    ["a glob of a sibling directory", "src/**/*.md", { "src/a/b.md": "x" }],
+    ["a * that cannot stand for the output name", "docs/x*/*.md", { "docs/xy/a.md": "x" }],
+    ["a path that a .. segment turns into a sibling", "docs/x/../a.md", { "docs/a.md": "x" }],
+  ];
+  for (const [name, entry, files] of CANNOT_SELECT_ANALYSES) {
+    test(`accepts an entry that is ${name}`, () => {
+      assert.deepEqual(overlapOutput([entry], ANALYSES_IN_DOCS, files).errors, []);
+    });
+  }
+
+  test("accepts evidence/** with the default outputs", () => {
+    const output = overlapOutput(["evidence/**"], {}, { "evidence/a.md": "x" });
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("reports an entry for features as it does for analyses", () => {
+    const outputs = { ...HIDDEN_OUTPUTS, features: "docs/features/" };
+    const output = overlapOutput(["docs/**"], outputs);
+    assert.deepEqual(output.errors, [couldSelect("docs/**", "features")]);
+  });
+
+  test("reports an entry that could select a file below a dot output directory it names", () => {
+    const files = { "docs/.reveng/a.md": "x" };
+    const outputs = { ...HIDDEN_OUTPUTS, analyses: "docs/.reveng/" };
+    const entries = [
+      "docs/.reveng/",
+      "docs/.reveng/**",
+      "docs/.reveng/*.md",
+      "docs/**/.reveng/*.md",
+      "**/.reveng/**",
+    ];
+    for (const entry of entries) {
+      const output = overlapOutput([entry], outputs, files);
+      assert.deepEqual(output.errors, [couldSelect(entry, "analyses")]);
+    }
+  });
+
+  test("accepts an entry whose wildcards cannot reach a dot output directory", () => {
+    const files = { "docs/a.md": "x", "docs/x/a.md": "x", "docs/x/x.md": "x" };
+    const outputs = { ...HIDDEN_OUTPUTS, analyses: "docs/.reveng/" };
+    for (const entry of ["docs/**", "docs/", "docs/*/*.md", "**/*.md", "docs/**/x.md", "."]) {
+      assert.deepEqual(overlapOutput([entry], outputs, files).errors, [], entry);
+    }
+  });
+
+  test("accepts an entry in the workspace that cannot reach a dot output at the root", () => {
+    assert.deepEqual(overlapOutput(["**"], HIDDEN_OUTPUTS).errors, []);
+  });
+
+  describe("for the prd file", () => {
+    const PRD_IN_REVENG = { ...HIDDEN_OUTPUTS, prd: "reveng/PRD.md" };
+
+    const COULD_SELECT_PRD = [
+      ["the file", "reveng/PRD.md", { "reveng/PRD.md": "x" }],
+      ["a glob that names the file", "reveng/*.md", { "reveng/PRD.md": "x" }],
+      ["a glob with a ? in the file name", "reveng/P?D.md", { "reveng/PRD.md": "x" }],
+      ["a glob with a * in the file name", "reveng/PRD*", { "reveng/PRD.md": "x" }],
+      ["a leading ** and the file name", "**/PRD.md", { "reveng/PRD.md": "x" }],
+      ["a ** between the directory and the file", "reveng/**/PRD.md", { "reveng/PRD.md": "x" }],
+      ["a * that stands for the directory", "*/PRD.md", { "reveng/PRD.md": "x" }],
+      ["the directory of the file", "reveng/", { "reveng/a.md": "x" }],
+      ["the final ** of the directory", "reveng/**", { "reveng/a.md": "x" }],
+      ["the workspace root", ".", { "reveng/a.md": "x" }],
+    ];
+    for (const [name, entry, files] of COULD_SELECT_PRD) {
+      test(`reports an entry that is ${name}`, () => {
+        const output = overlapOutput([entry], PRD_IN_REVENG, files);
+        assert.deepEqual(output.errors, [couldSelect(entry, "prd")]);
+      });
+    }
+
+    const CANNOT_SELECT_PRD = [
+      ["a glob of another extension", "reveng/*.txt", { "reveng/a.txt": "x" }],
+      ["a file of another name", "reveng/a.md", { "reveng/a.md": "x" }],
+      ["a file name that continues the name", "reveng/PRD.md.bak", { "reveng/PRD.md.bak": "x" }],
+      ["a glob one directory too deep", "reveng/*/x.md", { "reveng/d/x.md": "x" }],
+      ["a glob one directory too shallow", "*.md", { "a.md": "x" }],
+      ["a sibling directory", "docs/**", { "docs/a.md": "x" }],
+    ];
+    for (const [name, entry, files] of CANNOT_SELECT_PRD) {
+      test(`accepts an entry that is ${name}`, () => {
+        assert.deepEqual(overlapOutput([entry], PRD_IN_REVENG, files).errors, []);
+      });
+    }
+
+    test("accepts a glob whose wildcards cannot reach a prd file in a dot directory", () => {
+      const outputs = { ...HIDDEN_OUTPUTS, prd: ".reveng/PRD.md" };
+      const output = overlapOutput(["**/*.md"], outputs, { "docs/a.md": "x" });
+      assert.deepEqual(output.errors, []);
+    });
+
+    test("reports a glob that names the dot directory of the prd file", () => {
+      const outputs = { ...HIDDEN_OUTPUTS, prd: ".reveng/PRD.md" };
+      const entry = ".reveng/*.md";
+      const output = overlapOutput([entry], outputs, { ".reveng/PRD.md": "x" });
+      assert.deepEqual(output.errors, [couldSelect(entry, "prd")]);
+    });
+
+    test("reports a prd file inside a directory that an entry names", () => {
+      const outputs = { ...HIDDEN_OUTPUTS, prd: "docs/product.md" };
+      const output = overlapOutput(["docs/*.md"], outputs, { "docs/a.md": "x" });
+      assert.deepEqual(output.errors, [couldSelect("docs/*.md", "prd")]);
+    });
+  });
+
+  test("reports each output that one entry could select, in the order of outputs", () => {
+    const output = overlapOutput(["reveng/"], {}, { "reveng/a.md": "x" });
+    assert.deepEqual(output.errors, [
+      couldSelect("reveng/", "analyses"),
+      couldSelect("reveng/", "prd"),
+      couldSelect("reveng/", "features"),
+    ]);
+  });
+
+  test("reports a lone ** against every output with the default layout", () => {
+    const output = overlapOutput(["**"], {});
+    assert.deepEqual(
+      output.errors.map((error) => error.message),
+      ["analyses", "prd", "features"].map((key) => couldSelect("**", key).message),
+    );
+  });
+
+  test("reports an entry under the field of its own list", () => {
+    const evidence = { documentation: { paths: ["src/"], prepared: ["docs/**"] } };
+    const files = { "src/a.md": "x", "docs/a.md": "x" };
+    const output = manifestOutput(files, { evidence, ...outputsWith(ANALYSES_IN_DOCS) });
+    assert.deepEqual(output.errors, [
+      couldSelect("docs/**", "analyses", "evidence.documentation.prepared"),
+    ]);
+  });
+
+  test("reports each entry of each kind in evidence order and leaves the others alone", () => {
+    const evidence = {
+      documentation: { paths: ["docs/a.md", "docs/**"] },
+      transcripts: { paths: ["t/"], prepared: ["docs/reveng/*.md"] },
+    };
+    const files = { "docs/a.md": "x", "t/a": "x", "docs/reveng/b.md": "x" };
+    const output = manifestOutput(files, { evidence, ...outputsWith(ANALYSES_IN_DOCS) });
+    assert.deepEqual(output.errors, [
+      couldSelect("docs/**", "analyses", "evidence.documentation.paths"),
+      couldSelect("docs/reveng/*.md", "analyses", "evidence.transcripts.prepared"),
+    ]);
+  });
+
+  test("reports an entry whether or not the output exists", () => {
+    const existing = { "docs/a.md": "x", "docs/reveng/old.md": "x" };
+    const absent = { "docs/a.md": "x" };
+    for (const files of [existing, absent]) {
+      const output = overlapOutput(["docs/**"], ANALYSES_IN_DOCS, files);
+      assert.deepEqual(output.errors, [couldSelect("docs/**", "analyses")]);
+    }
+  });
+
+  test("reports an entry that selects no file beside the output it could select", () => {
+    const output = overlapOutput(["docs/**"], ANALYSES_IN_DOCS, {});
+    assert.deepEqual(output.errors, [
+      noFileMatches(PATHS_FIELD, "docs/**"),
+      couldSelect("docs/**", "analyses"),
+    ]);
+  });
+
+  test("reports the overlap after the errors of the other fields", () => {
+    const changes = {
+      ...evidencePaths("docs/**"),
+      ...outputsWith(ANALYSES_IN_DOCS),
+      standards: ["std.md"],
+    };
+    const output = manifestOutput({ "docs/a.md": "x" }, changes);
+    assert.deepEqual(output.errors, [
+      notAnExistingFile("std.md"),
+      couldSelect("docs/**", "analyses"),
+    ]);
+  });
+
+  test("gives no warning and makes every lens not ready for an entry that overlaps", () => {
+    const output = overlapOutput(["docs/**"], ANALYSES_IN_DOCS);
+    assert.deepEqual(output.warnings, []);
+    assertEveryLensNotReady(output);
+  });
+
+  test("judges an output directory at the workspace root against every entry", () => {
+    const output = overlapOutput(["docs/a.md"], { ...HIDDEN_OUTPUTS, analyses: "./" });
+    assert.deepEqual(output.errors, [couldSelect("docs/a.md", "analyses")]);
+  });
+
+  test("does not judge an entry that is empty, which selects no file", () => {
+    const output = overlapOutput([""], {}, { "docs/a.md": "x" });
+    assert.deepEqual(output.errors, [noFileMatches(PATHS_FIELD, "")]);
+  });
+
+  test("does not judge an output that lacks its final / or its .md ending", () => {
+    const outputs = { analyses: "docs/reveng", prd: "docs/PRD", features: "docs/features" };
+    const output = overlapOutput(["docs/**"], outputs);
+    assert.deepEqual(output.errors, [
+      { field: "outputs.analyses", message: "must end in /" },
+      { field: "outputs.prd", message: "must end in .md" },
+      { field: "outputs.features", message: "must end in /" },
+    ]);
+  });
+
+  test("does not judge an output that is not a string", () => {
+    const output = overlapOutput(["docs/**"], { analyses: 5, prd: null, features: ["docs/"] });
+    assert.deepEqual(output.errors, [
+      { field: "outputs.analyses", message: "must be a string" },
+      { field: "outputs.prd", message: "must be a string" },
+      { field: "outputs.features", message: "must be a string" },
+    ]);
+  });
+
+  test("does not judge an output or an entry that is an absolute path", () => {
+    const output = overlapOutput(["/out/**"], { analyses: "/out/" });
+    assert.deepEqual(output.errors, [
+      absolutePath(PATHS_FIELD, "/out/**"),
+      absolutePath("outputs.analyses", "/out/"),
+    ]);
+  });
+
+  test("does not judge an output or an entry that leaves the workspace", () => {
+    const output = overlapOutput(["../out/**"], { analyses: "../out/" });
+    assert.deepEqual(output.errors, [
+      leavesWorkspace(PATHS_FIELD, "../out/**"),
+      leavesWorkspace("outputs.analyses", "../out/"),
+    ]);
+  });
+
+  test("gives no overlap error when outputs is not a mapping", () => {
+    const output = manifestOutput({ "docs/a.md": "x" }, { outputs: "reveng/" });
+    assert.deepEqual(output.errors, [{ field: "outputs", message: "must be a mapping" }]);
   });
 });

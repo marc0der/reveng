@@ -17,6 +17,7 @@ const KINDS_READ_ONLY_PREPARED = ["screenshots", "transcripts"];
 const LENS_NAMES = ["domain", "interaction", "application", "database"];
 const OUTPUT_ENDINGS = { analyses: "/", prd: ".md", features: "/" };
 const OUTPUT_KEYS = Object.keys(OUTPUT_ENDINGS);
+const FILE_OUTPUT_KEY = "prd";
 const SUPPORTED_VERSION = 1;
 const GLOB_CHARACTER = /[*?]/;
 const DIRECTORY_WILDCARD = "**";
@@ -177,8 +178,36 @@ function matchSegments(patternSegments, pathSegments) {
   return false;
 }
 
+function couldMatchBelow(patternSegments, directorySegments) {
+  if (directorySegments.length === 0) return patternSegments.length > 0;
+  if (patternSegments.length === 0) return false;
+  const [head, ...rest] = patternSegments;
+  if (head !== DIRECTORY_WILDCARD) {
+    return (
+      matchesName(head, directorySegments[0]) &&
+      couldMatchBelow(rest, directorySegments.slice(1))
+    );
+  }
+  if (rest.length === 0) return directorySegments.every(isVisibleName);
+  const firstDotIndex = directorySegments.findIndex(isDotName);
+  const reach = firstDotIndex === -1 ? directorySegments.length : firstDotIndex;
+  for (let skipped = 0; skipped <= reach; skipped += 1) {
+    if (couldMatchBelow(rest, directorySegments.slice(skipped))) return true;
+  }
+  return false;
+}
+
+function isEmptyEntry(entry) {
+  return entry.replace(/\/$/, "") === "";
+}
+
 function patternSegmentsOf(entry) {
-  return posix.normalize(entry.replace(/\/$/, "")).split("/");
+  const normalised = posix.normalize(entry.replace(/\/$/, ""));
+  return normalised === "." ? [] : normalised.split("/");
+}
+
+function isGlob(patternSegments) {
+  return patternSegments.some((segment) => GLOB_CHARACTER.test(segment));
 }
 
 function walkStart(workspace, patternSegments) {
@@ -197,9 +226,9 @@ function selectGlobbedFiles(workspace, patternSegments) {
 }
 
 function selectFiles(workspace, entry) {
-  if (entry.replace(/\/$/, "") === "") return [];
+  if (isEmptyEntry(entry)) return [];
   const patternSegments = patternSegmentsOf(entry);
-  return patternSegments.some((segment) => GLOB_CHARACTER.test(segment))
+  return isGlob(patternSegments)
     ? selectGlobbedFiles(workspace, patternSegments)
     : filesAt(walkStart(workspace, patternSegments), new Set());
 }
@@ -303,6 +332,49 @@ function checkPlacements(manifest, workspace, realRoot) {
   });
 }
 
+function workspaceSegments(path) {
+  if (isEmptyEntry(path) || isAbsolute(path)) return undefined;
+  const segments = patternSegmentsOf(path);
+  return segments[0] === ".." ? undefined : segments;
+}
+
+function entryPatterns(entry) {
+  const segments = workspaceSegments(entry);
+  if (segments === undefined) return [];
+  return isGlob(segments) ? [segments] : [segments, [...segments, DIRECTORY_WILDCARD]];
+}
+
+function judgedOutputs(outputs) {
+  if (!isMapping(outputs)) return [];
+  return OUTPUT_KEYS.flatMap((key) => {
+    const value = outputs[key];
+    const wellShaped = typeof value === "string" && value.endsWith(OUTPUT_ENDINGS[key]);
+    const segments = wellShaped ? workspaceSegments(value) : undefined;
+    return segments === undefined ? [] : [{ key, segments }];
+  });
+}
+
+function couldSelectOutput(patterns, { key, segments }) {
+  const couldSelect = key === FILE_OUTPUT_KEY ? matchSegments : couldMatchBelow;
+  return patterns.some((pattern) => couldSelect(pattern, segments));
+}
+
+function outputOverlapMessage(entry, outputKey) {
+  return `${entry} could select a file that reveng writes to outputs.${outputKey}`;
+}
+
+function checkOutputOverlaps(manifest) {
+  const outputs = judgedOutputs(manifest.outputs);
+  return entryLists(manifest.evidence).flatMap(({ field, entries }) =>
+    entries.flatMap((entry) => {
+      const patterns = entryPatterns(entry);
+      return outputs
+        .filter((output) => couldSelectOutput(patterns, output))
+        .map(({ key }) => problem(field, outputOverlapMessage(entry, key)));
+    }),
+  );
+}
+
 function checkLenses(lenses, evidence) {
   if (!isMapping(lenses)) return [problem("lenses", "must be a mapping")];
   const definedKinds = isMapping(evidence) ? Object.keys(evidence) : undefined;
@@ -350,6 +422,7 @@ function checkManifest(manifest, workspace) {
   }
   if (Object.hasOwn(manifest, "outputs")) errors.push(...checkOutputs(manifest.outputs));
   errors.push(...checkPlacements(manifest, workspace, realRoot));
+  errors.push(...checkOutputOverlaps(manifest));
   return errors;
 }
 
