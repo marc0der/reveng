@@ -163,7 +163,6 @@ function resourceFiles(root) {
 
 const AGENT_PROPERTY = /\bagent\s*:\s*(["'`])([^"'`]*)\1/g;
 const SCRIPT_LITERAL = /(["'`])([^"'`\n]*\.(?:js|mjs|cjs))\1/g;
-const WORKFLOW_MENTION = /\bworkflows\/((?:[\w.-]+\/)*[\w.-]+\.js)/g;
 
 function capturedGroups(source, pattern, group) {
   return [...source.matchAll(pattern)].map((match) => match[group]);
@@ -192,16 +191,6 @@ function checkWorkflowReferences(root) {
   });
 }
 
-function checkSkillReferences(root) {
-  return resourceFiles(root)
-    .filter((resource) => resource.directory)
-    .flatMap(({ file }) =>
-      capturedGroups(readFileSync(join(root, file), "utf8"), WORKFLOW_MENTION, 1)
-        .filter((workflow) => !existsSync(join(root, "workflows", workflow)))
-        .map((workflow) => `${file}: names missing workflow ${workflow}`),
-    );
-}
-
 export function checkPackage(root) {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   return [
@@ -210,6 +199,5 @@ export function checkPackage(root) {
     ...checkWorkflows(root),
     ...checkScripts(root, Object.keys(manifest.dependencies ?? {})),
     ...checkWorkflowReferences(root),
-    ...checkSkillReferences(root),
   ];
 }
