@@ -6,6 +6,7 @@ const RPC_REQUEST_CHANNEL = "subagents:rpc:v1:request";
 const RPC_REPLY_CHANNEL_PREFIX = "subagents:rpc:v1:reply:";
 
 const contextDirectories = [];
+let contextCount = 0;
 
 process.once("exit", () => {
   for (const directory of contextDirectories) rmSync(directory, { recursive: true, force: true });
@@ -15,10 +16,12 @@ export function fakeContext({ hasUI = false } = {}) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "reveng-context-")));
   contextDirectories.push(cwd);
   mkdirSync(join(cwd, ".git"));
+  contextCount += 1;
+  const sessionId = `session-${contextCount}`;
   const context = {
     hasUI,
     cwd,
-    sessionManager: {},
+    sessionManager: { getSessionId: () => sessionId },
     abortCount: 0,
     abort() {
       context.abortCount += 1;
@@ -95,7 +98,16 @@ export function createTimerSpy() {
   return {
     timers,
     setTimeout(callback, ms) {
-      const timer = { callback, ms, active: true };
+      const timer = {
+        callback,
+        ms,
+        active: true,
+        unrefCalled: false,
+        unref() {
+          timer.unrefCalled = true;
+          return timer;
+        },
+      };
       timers.push(timer);
       return timer;
     },

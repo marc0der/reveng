@@ -130,8 +130,21 @@ describe("createTimerSpy", () => {
     const spy = createTimerSpy();
     const callback = () => {};
     const timer = spy.setTimeout(callback, 250);
-    assert.deepEqual(spy.timers, [{ callback, ms: 250, active: true }]);
+    assert.equal(spy.timers.length, 1);
+    assert.equal(timer, spy.timers[0]);
+    assert.equal(timer.callback, callback);
+    assert.equal(timer.ms, 250);
+    assert.equal(timer.active, true);
     assert.deepEqual(spy.activeTimers(), [timer]);
+  });
+
+  test("records that a timer was unreferenced, and returns the timer like node does", () => {
+    const spy = createTimerSpy();
+    const timer = spy.setTimeout(() => {}, 1);
+    assert.equal(timer.unrefCalled, false);
+    assert.equal(timer.unref(), timer);
+    assert.equal(timer.unrefCalled, true);
+    assert.equal(spy.timers[0].unrefCalled, true);
   });
 
   test("never runs a callback by itself", () => {
@@ -177,6 +190,14 @@ describe("fakeContext", () => {
     const first = fakeContext();
     assert.equal(typeof first.sessionManager, "object");
     assert.notEqual(first.sessionManager, fakeContext().sessionManager);
+  });
+
+  test("gives each session manager its own stable session id", () => {
+    const first = fakeContext().sessionManager;
+    const second = fakeContext().sessionManager;
+    assert.equal(typeof first.getSessionId(), "string");
+    assert.equal(first.getSessionId(), first.getSessionId());
+    assert.notEqual(first.getSessionId(), second.getSessionId());
   });
 
   test("counts its abort calls, even when abort is called without the context", () => {
