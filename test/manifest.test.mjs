@@ -1022,3 +1022,213 @@ describe("manifest evidence file selection", () => {
     });
   });
 });
+
+describe("manifest glob file selection", () => {
+  const SELECTING = [
+    ["a file that * matches inside one segment", { "docs/a.md": "x" }, "docs/*.md"],
+    ["a file that * matches with no characters", { "docs/a.md": "x" }, "docs/a*.md"],
+    ["a file that * matches in the middle of a name", { "docs/a-b-c.md": "x" }, "docs/a-*-c.md"],
+    ["a file below a directory that * matches", { "docs/x/a.md": "x" }, "docs/*/a.md"],
+    ["a file that ? matches as one character", { "docs/a.md": "x" }, "docs/?.md"],
+    [
+      "a file that ? matches as one character outside the basic plane",
+      { "docs/😀.md": "x" },
+      "docs/?.md",
+    ],
+    ["a file that ** reaches through no directory", { "docs/a.md": "x" }, "docs/**/a.md"],
+    [
+      "a file that ** reaches through three directories",
+      { "docs/x/y/z/a.md": "x" },
+      "docs/**/a.md",
+    ],
+    ["a file that a leading ** reaches in the workspace root", { "a.md": "x" }, "**/a.md"],
+    ["a file below two ** wildcards", { "docs/p/x/q/a.md": "x" }, "docs/**/x/**/a.md"],
+    ["a file that ** and * reach together", { "docs/x/y/a.md": "x" }, "docs/**/*.md"],
+    ["a file that ** and * reach through no directory", { "docs/a.md": "x" }, "docs/**/*.md"],
+    [
+      "a file two directories below the directory that dir/** names",
+      { "dir/a/b/c.md": "x" },
+      "dir/**",
+    ],
+    ["a file directly in the directory that dir/** names", { "dir/a.md": "x" }, "dir/**"],
+    ["a file of any name below dir/**", { "dir/a/b.png": "x" }, "dir/**"],
+    ["every visible file for a lone **", { "a.md": "x" }, "**"],
+    ["a file below a glob entry that ends in a slash", { "docs/a/b.md": "x" }, "docs/**/"],
+    ["a file below a dot directory that a leading segment names", { ".h/w/ci.yml": "x" }, ".h/**"],
+    [
+      "a file below a dot directory that a later segment names",
+      { "docs/x/.h/a.md": "x" },
+      "docs/**/.h/a.md",
+    ],
+    [
+      "a file below a dot directory that a segment names with a wildcard",
+      { "docs/.hid/a.md": "x" },
+      "docs/.h*/a.md",
+    ],
+    ["a dot file that the last segment names after **", { "docs/x/.env": "x" }, "docs/**/.env"],
+    ["a dot file that a segment names with a wildcard", { "docs/.env": "x" }, "docs/.e*"],
+    [
+      "a file that a symbolic link to a dot directory does not shadow",
+      { "docs/real/a.md": "x", "docs/.alias": { linkTo: "real" } },
+      "docs/**",
+    ],
+    [
+      "a file below a symbolic link to a directory",
+      { "real/a.md": "x", "docs/l": { linkTo: "../real" } },
+      "docs/**",
+    ],
+    [
+      "a file beside a symbolic link to its own directory",
+      { "docs/a.md": "x", "docs/loop": { linkTo: "." } },
+      "docs/**",
+    ],
+    [
+      "a file whose glob names hold regular expression characters",
+      { "docs/a+b(1)x.md": "x" },
+      "docs/a+b(1)*.md",
+    ],
+    ["a file whose glob names hold brackets", { "docs/[a]x.md": "x" }, "docs/[a]*.md"],
+    [
+      "a file below a dot directory that ** reaches after the entry names it",
+      { ".h/a": "x" },
+      "**/.h/**",
+    ],
+    ["a file that a glob with a leading ./ names", { "docs/a.md": "x" }, "./docs/*.md"],
+    ["a file that a glob with an empty segment names", { "docs/a.md": "x" }, "docs//*.md"],
+    ["a file that a glob with a .. segment names", { "docs/a.md": "x" }, "docs/x/../*.md"],
+    [
+      "a file below a path that a .. segment turns from a glob into a literal",
+      { "docs/a.md": "x" },
+      "docs/*/..",
+    ],
+    [
+      "a file below a symbolic link that an earlier directory already reaches",
+      { "docs/a/x.md": "x", "docs/b": { linkTo: "a" } },
+      "docs/b/*.md",
+    ],
+  ];
+  for (const [name, files, entry] of SELECTING) {
+    test(`selects ${name}`, () => {
+      const output = selectionOutput(files, { documentation: { paths: [entry] } });
+      assert.deepEqual(output.errors, []);
+      assert.equal(output.valid, true);
+    });
+  }
+
+  const SELECTING_NOTHING = [
+    ["a file below a directory when * stands for a name", { "docs/x/a.md": "x" }, "docs/*.md"],
+    ["a file whose name has more characters than ?", { "docs/ab.md": "x" }, "docs/?.md"],
+    ["a file that no wildcard of the name reaches", { "docs/a.txt": "x" }, "docs/*.md"],
+    [
+      "a file whose name differs from the literal after **",
+      { "docs/x/b.md": "x" },
+      "docs/**/a.md",
+    ],
+    [
+      "a file whose name continues past the last character of the glob",
+      { "docs/a.mdx": "x" },
+      "docs/*.md",
+    ],
+    ["a dot in a pattern that is not a wildcard", { "docs/abm": "x" }, "docs/a.m*"],
+    [
+      "a dot file below a dot directory that the final ** would cross",
+      { ".h/.h": "x" },
+      "**/.h/**",
+    ],
+    ["a dot directory that a leading ** would have to cross", { ".h/.h/a.md": "x" }, "**/.h/a.md"],
+    ["a dot file when * names the file", { "docs/.env": "x" }, "docs/*"],
+    ["a dot file when * ends in a suffix", { "docs/.hidden.md": "x" }, "docs/*.md"],
+    ["a dot file when ? stands for its dot", { "docs/.md": "x" }, "docs/?md"],
+    ["a dot file below a dot directory that the entry names", { ".a/.b": "x" }, ".a/*"],
+    ["a file in a dot directory when ** crosses it", { "docs/.h/a.md": "x" }, "docs/**/a.md"],
+    [
+      "a file in a dot directory when * names the directory",
+      { "docs/.h/a.md": "x" },
+      "docs/*/a.md",
+    ],
+    ["a dot directory below the dot directory that the entry names", { ".a/.b/c": "x" }, ".a/**"],
+    ["a file that lies in the workspace root when * names a directory", { "a.md": "x" }, "*/a.md"],
+    ["a file two directories below when * names one directory", { "x/y/a.md": "x" }, "*/a.md"],
+    ["the directory that dir/** names when it is a file", { dir: "x" }, "dir/**"],
+    ["an empty directory for dir/**", { "dir/": "" }, "dir/**"],
+    ["a file in a dot directory below dir/**", { "dir/.h/a.md": "x" }, "dir/**"],
+    ["a dot file below dir/**", { "dir/.env": "x" }, "dir/**"],
+    ["a directory that * matches, because only files count", { "docs/sub/a.md": "x" }, "docs/*"],
+    ["an empty directory that * matches", { "docs/sub/": "" }, "docs/*"],
+    ["a named pipe that * matches", { "docs/pipe": { fifo: true } }, "docs/*"],
+    ["a missing directory before the wildcard", {}, "gone/*.md"],
+    ["a glob entry with a final slash that matches no file", { "docs/a.txt": "x" }, "docs/*.md/"],
+  ];
+  for (const [name, files, entry] of SELECTING_NOTHING) {
+    test(`reports an entry that selects ${name}`, () => {
+      const output = selectionOutput(files, { documentation: { paths: [entry] } });
+      assert.deepEqual(output.errors, [noFileMatches(PATHS_FIELD, entry)]);
+      assert.equal(output.valid, false);
+    });
+  }
+
+  test("reports a glob that matches no prepared file under the prepared field", () => {
+    const evidence = { transcripts: { paths: ["t/raw/*.vtt"], prepared: ["t/curated/*.txt"] } };
+    const output = selectionOutput({ "t/raw/a.vtt": "x", "t/curated/a.md": "x" }, evidence);
+    assert.deepEqual(output.errors, [
+      noFileMatches("evidence.transcripts.prepared", "t/curated/*.txt"),
+    ]);
+  });
+
+  test("reports only the glob entries that match no file, beside the entries that do", () => {
+    const entries = ["docs/a.md", "docs/*.txt", "docs/*.md", "docs/**/z.md"];
+    const output = selectionOutput({ "docs/a.md": "x" }, { documentation: { paths: entries } });
+    assert.deepEqual(output.errors, [
+      noFileMatches(PATHS_FIELD, "docs/*.txt"),
+      noFileMatches(PATHS_FIELD, "docs/**/z.md"),
+    ]);
+  });
+
+  test("resolves a glob against the workspace and not the working directory", () => {
+    const output = selectionOutput({}, { documentation: { paths: ["package.js*"] } });
+    assert.deepEqual(output.errors, [noFileMatches(PATHS_FIELD, "package.js*")]);
+  });
+
+  test("selects the files of every glob in the example manifest", () => {
+    const evidence = {
+      screenshots: {
+        paths: ["screenshots/png/**/*.png"],
+        prepared: ["screenshots/html/**/*.html"],
+      },
+      transcripts: { paths: ["transcripts/*.vtt"], prepared: ["transcripts/*_curated.txt"] },
+      documentation: { paths: ["docs/synectics-documentation/wiki/**"] },
+      "application-source": { paths: ["sira-reference/sirawebsite/**"] },
+      "database-source": { paths: ["sira-reference/SiraDatabase/**"] },
+    };
+    const lenses = {
+      domain: ["transcripts", "documentation", "screenshots"],
+      interaction: ["screenshots", "transcripts", "documentation"],
+      application: ["application-source"],
+      database: ["database-source", "application-source"],
+    };
+    const files = {
+      "screenshots/png/rules/list.png": "x",
+      "screenshots/html/rules/list.html": "x",
+      "transcripts/one.vtt": "x",
+      "transcripts/one_curated.txt": "x",
+      "docs/synectics-documentation/wiki/home/index.md": "x",
+      "sira-reference/sirawebsite/src/App.cs": "x",
+      "sira-reference/SiraDatabase/tables/rule.sql": "x",
+      "reveng.yaml": manifestText({ evidence, lenses }),
+    };
+    const { output } = runManifest(files);
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+    assert.deepEqual(output.warnings, []);
+  });
+
+  describe("without permission to read", { skip: process.getuid?.() === 0 }, () => {
+    test("selects a file that it cannot read, because it never reads content", () => {
+      const evidence = { documentation: { paths: ["docs/*.md"] } };
+      const manifest = manifestText({ evidence, lenses: NO_LENS_READS });
+      const workspace = buildWorkspace({ "docs/a.md": "x", "reveng.yaml": manifest });
+      chmodSync(join(workspace, "docs/a.md"), 0o000);
+      assert.deepEqual(runValidator(workspace).output.errors, []);
+    });
+  });
+});

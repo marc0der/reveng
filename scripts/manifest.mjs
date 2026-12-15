@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix, relative, sep } from "node:path";
 import { parseDocument } from "yaml";
 
 const DEFAULT_MANIFEST = "reveng.yaml";
@@ -18,6 +18,8 @@ const LENS_NAMES = ["domain", "interaction", "application", "database"];
 const OUTPUT_ENDINGS = { analyses: "/", prd: ".md", features: "/" };
 const OUTPUT_KEYS = Object.keys(OUTPUT_ENDINGS);
 const SUPPORTED_VERSION = 1;
+const GLOB_CHARACTER = /[*?]/;
+const DIRECTORY_WILDCARD = "**";
 
 function problem(field, message) {
   return { field, message };
@@ -114,23 +116,84 @@ function checkEvidence(evidence) {
   );
 }
 
-function filesAt(path, visitedPaths) {
+function isDotName(name) {
+  return name.startsWith(".");
+}
+
+function isVisibleName(name) {
+  return !isDotName(name);
+}
+
+function filesAt(path, visitedPaths, entersName = isVisibleName) {
   try {
     const realPath = realpathSync(path);
     if (visitedPaths.has(realPath)) return [];
     visitedPaths.add(realPath);
     if (statSync(realPath).isFile()) return [path];
     return readdirSync(realPath)
-      .filter((name) => !name.startsWith("."))
-      .flatMap((name) => filesAt(join(path, name), visitedPaths));
+      .filter(entersName)
+      .flatMap((name) => filesAt(join(path, name), visitedPaths, entersName));
   } catch {
     return [];
   }
 }
 
-function selectNamedFiles(workspace, entry) {
+const segmentMatchers = new Map();
+
+function segmentMatcher(patternSegment) {
+  if (!segmentMatchers.has(patternSegment)) {
+    const source = [...patternSegment]
+      .map((character) => {
+        if (character === "*") return ".*";
+        if (character === "?") return ".";
+        return character.replace(/[\\^$.|+()[\]{}]/, "\\$&");
+      })
+      .join("");
+    segmentMatchers.set(patternSegment, new RegExp(`^${source}$`, "su"));
+  }
+  return segmentMatchers.get(patternSegment);
+}
+
+function matchesName(patternSegment, name) {
+  if (isDotName(name) && GLOB_CHARACTER.test(patternSegment[0])) return false;
+  return segmentMatcher(patternSegment).test(name);
+}
+
+function matchSegments(patternSegments, pathSegments) {
+  if (patternSegments.length === 0) return pathSegments.length === 0;
+  const [head, ...rest] = patternSegments;
+  if (head !== DIRECTORY_WILDCARD) {
+    return (
+      pathSegments.length > 0 &&
+      matchesName(head, pathSegments[0]) &&
+      matchSegments(rest, pathSegments.slice(1))
+    );
+  }
+  if (rest.length === 0) return pathSegments.length > 0 && pathSegments.every(isVisibleName);
+  for (let skipped = 0; skipped < pathSegments.length; skipped += 1) {
+    if (matchSegments(rest, pathSegments.slice(skipped))) return true;
+    if (isDotName(pathSegments[skipped])) return false;
+  }
+  return false;
+}
+
+function selectGlobbedFiles(workspace, patternSegments) {
+  const literalLength = patternSegments.findIndex((segment) => GLOB_CHARACTER.test(segment));
+  const literalSegments = patternSegments.slice(0, literalLength);
+  const entersName = (name) =>
+    isVisibleName(name) || patternSegments.some((segment) => matchesName(segment, name));
+  return filesAt(join(workspace, ...literalSegments), new Set(), entersName).filter((path) =>
+    matchSegments(patternSegments, relative(workspace, path).split(sep)),
+  );
+}
+
+function selectFiles(workspace, entry) {
   const name = entry.replace(/\/$/, "");
-  return name === "" ? [] : filesAt(join(workspace, name), new Set());
+  if (name === "") return [];
+  const patternSegments = posix.normalize(name).split("/");
+  return patternSegments.some((segment) => GLOB_CHARACTER.test(segment))
+    ? selectGlobbedFiles(workspace, patternSegments)
+    : filesAt(join(workspace, name), new Set());
 }
 
 function entryLists(evidence) {
@@ -148,7 +211,7 @@ function entryLists(evidence) {
 function checkSelections(evidence, workspace) {
   return entryLists(evidence).flatMap(({ field, entries }) =>
     entries
-      .filter((entry) => selectNamedFiles(workspace, entry).length === 0)
+      .filter((entry) => selectFiles(workspace, entry).length === 0)
       .map((entry) => problem(field, `no file matches ${entry}`)),
   );
 }
