@@ -1,7 +1,7 @@
 export const RESULT_ENTRY_TYPE = "reveng-result";
 
-export function reportResult(pi, ctx, result) {
-  pi.appendEntry(RESULT_ENTRY_TYPE, result);
+export function reportResult(pi, ctx, result, runId) {
+  pi.appendEntry(RESULT_ENTRY_TYPE, runId === undefined ? result : { ...result, runId });
   if (!ctx.hasUI) process.stderr.write(`${JSON.stringify(result)}\n`);
 }
 

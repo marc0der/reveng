@@ -26,9 +26,9 @@ function captureStreams(run) {
   return writes;
 }
 
-function report(hasUI, result) {
+function report(hasUI, result, runId) {
   const pi = createFakePi();
-  const writes = captureStreams(() => reportResult(pi, { hasUI }, result));
+  const writes = captureStreams(() => reportResult(pi, { hasUI }, result, runId));
   return { entries: pi.entries, ...writes };
 }
 
@@ -59,6 +59,24 @@ describe("reportResult", () => {
     assert.deepEqual(stdout, []);
   });
 
+  test("with a run id, appends the result with that run id in its data", () => {
+    for (const hasUI of [false, true]) {
+      const { entries } = report(hasUI, BLOCKED, "run-1");
+      assert.deepEqual(entries, [{ type: RESULT_ENTRY_TYPE, data: { ...BLOCKED, runId: "run-1" } }]);
+    }
+  });
+
+  test("with a run id, writes the result alone to stderr", () => {
+    const { stderr } = report(false, BLOCKED, "run-1");
+    assert.deepEqual(stderr, [`${JSON.stringify(BLOCKED)}\n`]);
+  });
+
+  test("with a run id, leaves the result object unchanged", () => {
+    const result = { ...BLOCKED };
+    report(true, result, "run-1");
+    assert.deepEqual(result, BLOCKED);
+  });
+
   test("writes a result with a newline in a detail as one line of JSON", () => {
     const result = checkOf("first\nsecond");
     const { stderr } = report(false, result);
@@ -69,6 +87,10 @@ describe("reportResult", () => {
 });
 
 describe("renderResultEntry", () => {
+  test("renders the entry of a result with a run id as it renders the result", () => {
+    assert.deepEqual(lines({ ...BLOCKED, runId: "run-1" }, 80), lines(BLOCKED, 80));
+  });
+
   test("returns a component with render and an invalidate that changes nothing", () => {
     const component = renderResultEntry({ data: BLOCKED });
     const before = component.render(80);
