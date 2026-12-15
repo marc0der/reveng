@@ -12,7 +12,11 @@ Amends `specs/004-pi-package-skeleton.md`. This spec replaces:
 - in section 2, the `reveng-doctor` bullet and the rule that Verify needs no npm dependencies;
 - in section 3.1, the rules "no `dependencies`" and "declares no extensions";
 - section 3.3 (`reveng-doctor`);
-- in section 3.4, the rule that a workflow's first comment names its trigger skill;
+- in section 3.2, the words "that the trigger skill resolves" (the extension resolves the paths);
+- in section 3.4, the rule that a workflow's first comment names its trigger skill, and the rule
+  that a script uses only Node's standard library (a script may also import the packages in
+  `dependencies`);
+- in section 4, the AGENTS.md Verify text;
 - in section 3.6, the check that a skill names an existing workflow;
 - in section 4, the README text about `/skill:reveng-doctor`;
 - in section 5, the smoke run.
@@ -46,7 +50,9 @@ replaces the launch step of `0002-skills-trigger-file-workflows.md`.
   The validator decides whether a manifest is valid. Every command and skill that reads the
   manifest uses it.
 - The workspace root is the Git root of pi's working directory. Outside a Git repository, it is
-  the working directory itself.
+  the working directory itself. When pi's working directory is inside a Git repository but is
+  not its root, every stage command reports `blocked` with a `workspace` check, detail
+  `start pi at <Git root>`, and `/skill:reveng-init` stops with the same message.
 - A stage starts with an extension command. The command runs no model. It starts the stage's
   file workflow, waits for it, and reports the result. Only `/skill:reveng-init` is a skill.
 - `/skill:reveng-init` writes only `reveng.proposed.yaml` and `reveng.yaml`. It never writes
@@ -90,10 +96,11 @@ outputs:
 ```
 
 - `version` is `1`. It is required.
-- `focus` is optional text. It states the scope and the exclusions. Every agent of every stage
-  gets it.
-- `standards` is an optional list of files. Every agent of every stage reads them before it
-  writes.
+- `focus` is optional text. It states the scope and the exclusions. Every model agent of every
+  stage gets it in its task; model-free steps do not.
+- `standards` is an optional list of files. Every agent that writes an analysis, the PRD or a
+  feature specification reads them before it writes; evidence readers and model-free steps do
+  not.
 - `evidence` is required and names at least one kind. The kinds are exactly
   `screenshots`, `transcripts`, `documentation`, `application-source` and `database-source`.
   Each kind has:
@@ -102,7 +109,10 @@ outputs:
     curated transcripts.
 
   Both are lists of files, directories or globs. A kind needs at least one of the two. A
-  directory means every file below it.
+  directory means every file below it. A glob supports only `*` (any characters except `/`), `?`
+  and `**` (any number of directories). Neither a directory nor a glob selects a file inside a
+  directory whose name starts with `.`, unless the entry names that directory. Only files count
+  as matches.
 - `lenses` is required and has exactly the keys `domain`, `interaction`, `application` and
   `database`. Each lists the evidence kinds that the lens reads. An empty list means the stage
   skips that lens and records why.
@@ -113,7 +123,8 @@ outputs:
 
 The defaults that `/skill:reveng-init` proposes:
 
-- `lenses` as in the example above;
+- `lenses` as in the example above, minus every kind that the proposed `evidence` does not
+  define; a list that becomes empty is proposed as `[]`;
 - `outputs` as `reveng/analyses/`, `reveng/PRD.md` and `reveng/features/`.
 
 ### 3.2 Validator
@@ -130,18 +141,23 @@ The defaults that `/skill:reveng-init` proposes:
 - These are errors:
   - the file is missing or is not a YAML mapping;
   - a missing or unknown key, a wrong type, or a `version` other than `1`;
+  - an `evidence` mapping with no kind, a kind with neither `paths` nor `prepared` (or with both
+    empty), or an `analyses` or `features` value that does not end in `/`;
   - an evidence kind outside the five;
   - an absolute path, or a path that leaves the workspace;
   - a `paths` or `prepared` entry that matches no file;
   - a `standards` file that does not exist;
   - a lens that names a kind that `evidence` does not define;
-  - an `outputs` path that matches an evidence entry, or a `prd` value that does not end in
-    `.md`.
+  - an `outputs` path where a file that reveng writes would be selected by an evidence entry
+    (for example `docs/**` with `docs/reveng/`), judged from the paths alone, whether or not
+    the output exists yet, or a `prd` value that does not end in `.md`.
 - A lens is not ready when it reads `screenshots` or `transcripts` and that kind has no
   `prepared` entry. The reason names the kind and says that it must be prepared first. A lens
   with an empty list is not ready, and the reason says that the manifest skips it. Neither case
   is an error.
 - An evidence kind that no lens reads is a warning.
+- A `screenshots` or `transcripts` kind whose `paths` match more files than its `prepared`
+  entries is a warning that gives both counts.
 - The validator reads only the manifest and file names. It never reads the content of an
   evidence file.
 
@@ -155,18 +171,28 @@ The defaults that `/skill:reveng-init` proposes:
   - starts a workflow through the pi-subagents RPC (`spawn` on `subagents:rpc:v1:request`,
     ADR 0006). The request names the workflow by absolute path, with `cwd` set to the
     workspace root and the stage's `args`;
+  - if the `spawn` reply is a refusal, reports at once a `blocked` verdict with a `spawn` check
+    whose detail is the refusal's code and message, and waits for nothing;
+  - if the run ends with a status other than `completed`, reports a `blocked` verdict with a
+    `run` check that names the status;
   - waits for the `subagent:async-complete` event that carries the run id from the `spawn`
     reply, and returns the workflow's result;
-  - gives up after a time limit that each command sets, and then reports a `blocked` verdict
-    with a `timeout` check;
-  - leaves no timer or listener behind, so a print-mode run exits as soon as the command ends;
-  - cancels the model turn that the completion notice of its own run would start
-    (`before_agent_start`, ADR 0006). It never cancels a turn that anything else starts.
-- If pi-subagents does not answer a `ping`, the command reports
-  `pi-subagents is not installed` and starts nothing.
+  - gives up after a time limit that each command sets: it sends `stop` for its run, waits up
+    to 10 seconds for the reply, and reports a `blocked` verdict with a `timeout` check whose
+    detail says whether the stop was acknowledged;
+  - leaves no timer behind, and no listener except one `before_agent_start` guard that the
+    extension registers once at load, so a print-mode run exits as soon as the command ends;
+  - keeps its run id after the command ends, until the completion notice for that run
+    arrives, and cancels the model turn that the notice would start (`before_agent_start`,
+    ADR 0006). It never cancels a turn that anything else starts.
+- If pi-subagents does not answer a `ping` within 5 seconds, the command reports
+  `{ "verdict": "blocked", "checks": [ { "name": "pi-subagents", "status": "fail", "detail": "pi-subagents is not installed" } ] }`
+  and starts nothing.
 - A command reports its result in two ways. In the TUI and RPC modes, it adds the result to the
-  session as a message that the model does not see. In print mode, it prints the result as one
-  line of JSON (in `--mode json`, pi puts that line on stderr).
+  session as a custom entry, which pi keeps out of the model's context and RPC mode reports as an
+  `entry_appended` event. In print mode, with or without `--mode json`, it prints the result as
+  one line of JSON, which pi writes to stderr; stdout stays empty in text mode and holds only the
+  event stream in JSON mode.
 - A command asks no question. It reads everything it needs from its arguments and the manifest.
 
 ### 3.4 `/reveng-doctor`
@@ -175,12 +201,16 @@ The defaults that `/skill:reveng-init` proposes:
 - The command runs `workflows/reveng-doctor.js` through the launcher, with a time limit of
   2 minutes. The workflow, its `args`, `reveng-step` and the checks of spec 004, section 3.3,
   stay as they are, plus one check.
-- The new check is `manifest`. `scripts/doctor.mjs` runs the validator on the workspace's
-  `reveng.yaml`:
+- The new checks are `dependencies` and `manifest`. `dependencies` is `ok` when every package in
+  `dependencies` resolves from the package root, and `fail` with detail
+  `run npm ci in <package root>` otherwise; the doctor still reports every other check, and
+  `manifest` is then `fail` with the same detail. `scripts/doctor.mjs` runs the validator on the
+  workspace's `reveng.yaml`:
   - no `reveng.yaml`: `warn`, detail `no reveng.yaml; run /skill:reveng-init`;
   - not valid: `fail`, with the first three errors as the detail;
   - valid, with any lens not ready: `warn`, naming those lenses;
-  - valid, with every lens ready: `ok`.
+  - valid, with every lens ready and no warning: `ok`; valid, with a warning: `warn`, naming the
+    first warning.
 - The verdict rule of spec 004 still holds: `blocked` when any check is `fail`.
 
 ### 3.5 `/skill:reveng-init`
@@ -206,6 +236,8 @@ The defaults that `/skill:reveng-init` proposes:
      `reveng.yaml`.
 - The skill runs the validator as `node <package>/scripts/manifest.mjs` with the request on
   stdin. It never writes `reveng.yaml` while the validator reports errors.
+- If the validator cannot run, the skill shows its error and the `npm ci` hint, writes
+  nothing, and stops.
 - In print mode, the run ends after step 5, because nobody answers. `reveng.proposed.yaml` holds
   the proposal and `reveng.yaml` is unchanged.
 - The skill writes in British English. It never writes any file except `reveng.proposed.yaml`
@@ -230,8 +262,12 @@ The defaults that `/skill:reveng-init` proposes:
 - The launcher is tested without pi, with a stand-in for pi's command registry and event bus:
   - the `spawn` request names the workflow by absolute path, with `cwd` and `args`;
   - a completion for another run id is ignored;
+  - a refused `spawn` reports `blocked` at once with a `spawn` check;
+  - a run that ends with a status other than `completed` reports `blocked` with a `run` check;
   - the time limit reports `blocked`;
-  - no timer or listener stays active after the command ends;
+  - the time limit sends `stop` for its own run;
+  - no timer or listener stays active after the command ends, except the load-time
+    `before_agent_start` guard;
   - only the completion turn of its own run is cancelled;
   - a missing `ping` reply reports that pi-subagents is not installed.
 
@@ -281,7 +317,7 @@ The defaults that `/skill:reveng-init` proposes:
   3. Doctor after init: copy `reveng.proposed.yaml` to `reveng.yaml` and run smoke 1 again.
      `manifest` is `ok`.
   4. Doctor in RPC mode, no model: send `{"type":"prompt","message":"/reveng-doctor"}` to
-     `pi --mode rpc --approve`. The session gets the result message. If an assistant message
+     `pi --mode rpc --approve`. The event stream holds one `entry_appended` event with the result. If an assistant message
      appears, its stop reason is `aborted` and it used 0 tokens.
 - Manual run on the meta repo (`main`): run `/skill:reveng-init` in the TUI, confirm the mapping,
   then run `/reveng-doctor`. `manifest` is `ok` or `warn` only.
