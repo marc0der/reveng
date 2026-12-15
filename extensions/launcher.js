@@ -137,6 +137,10 @@ export function createLauncher(pi, options = {}) {
     return messages.length === event.messages.length ? undefined : { messages };
   });
 
+  pi.on("before_agent_start", (event, ctx) => {
+    if (event.messageType === "custom" && isOwnNotice(event.message)) ctx.abort();
+  });
+
   const awaitedCompletions = new Map();
   pi.events.on(ASYNC_COMPLETE_EVENT, (completion) => {
     if (ownRunIds.has(completion?.parentWorkflowRunId)) reserve();

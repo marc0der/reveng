@@ -1037,6 +1037,7 @@ describe("launch own run notices", () => {
     details: { childKey: "doctor", outcome: "completed" },
   });
   const contextOf = (pi, messages) => pi.handlers.get("context")[0]({ messages });
+  const startTurn = (pi, ctx, event) => pi.handlers.get("before_agent_start")[0](event, ctx);
 
   async function started(options) {
     const run = launching(options);
@@ -1050,10 +1051,11 @@ describe("launch own run notices", () => {
   }
 
   describe("context", () => {
-    test("registers one context handler at load, and no listener", () => {
+    test("registers one context handler and one before_agent_start handler at load, and no listener", () => {
       const pi = createFakePi();
       createLauncher(pi);
       assert.equal(pi.handlers.get("context").length, 1);
+      assert.equal(pi.handlers.get("before_agent_start").length, 1);
       assert.equal(pi.totalListenerCount(), 1);
     });
 
@@ -1220,6 +1222,68 @@ describe("launch own run notices", () => {
       timers.fire(timers.timers.find((timer) => timer.ms === LIMIT_MS));
       await run.pending;
       assert.deepEqual(contextOf(run.pi, [noticeOf(run.runId), childNoticeOf(run.runId)]), { messages: [] });
+    });
+  });
+
+  describe("turns", () => {
+    test("aborts the turn that a subagent-notify of an own run starts", async () => {
+      const run = await started();
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: noticeOf(run.runId) });
+      assert.equal(run.ctx.abortCount, 1);
+      await finish(run);
+    });
+
+    test("aborts the turn that a child notice of an own run starts", async () => {
+      const run = await started();
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: childNoticeOf(run.runId) });
+      assert.equal(run.ctx.abortCount, 1);
+      await finish(run);
+    });
+
+    test("aborts the turn of an own notice after the command ended", async () => {
+      const run = await started();
+      await finish(run);
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: noticeOf(run.runId) });
+      assert.equal(run.ctx.abortCount, 1);
+    });
+
+    test("aborts no turn that a user prompt starts, even when it names an own run", async () => {
+      const run = await started();
+      startTurn(run.pi, run.ctx, { messageType: "user", prompt: `Workflow run: ${run.runId}`, message: noticeOf(run.runId) });
+      startTurn(run.pi, run.ctx, { messageType: "user", prompt: "hello" });
+      assert.equal(run.ctx.abortCount, 0);
+      await finish(run);
+    });
+
+    test("aborts no turn that a grouped notice with another run starts", async () => {
+      const run = await started();
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: noticeOf(run.runId, "another-run") });
+      assert.equal(run.ctx.abortCount, 0);
+      await finish(run);
+    });
+
+    test("aborts no turn that a notice of another run starts", async () => {
+      const run = await started();
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: noticeOf("another-run") });
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: childNoticeOf("another-run") });
+      assert.equal(run.ctx.abortCount, 0);
+      await finish(run);
+    });
+
+    test("aborts no turn that a custom message of another type starts", async () => {
+      const run = await started();
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: { ...noticeOf(run.runId), customType: "my-extension" } });
+      startTurn(run.pi, run.ctx, { messageType: "custom", message: undefined });
+      assert.equal(run.ctx.abortCount, 0);
+      await finish(run);
+    });
+
+    test("aborts nothing before the launcher has spawned a run", () => {
+      const pi = createFakePi();
+      createLauncher(pi);
+      const ctx = fakeContext();
+      startTurn(pi, ctx, { messageType: "custom", message: noticeOf("run-1") });
+      assert.equal(ctx.abortCount, 0);
     });
   });
 });
