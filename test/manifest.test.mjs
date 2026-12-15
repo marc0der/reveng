@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { stringify } from "yaml";
+import { parse, stringify } from "yaml";
 
 const manifestScript = fileURLToPath(new URL("../scripts/manifest.mjs", import.meta.url));
 const workspaces = [];
@@ -18,23 +18,56 @@ function buildWorkspace(files) {
   const workspace = mkdtempSync(join(tmpdir(), "reveng-manifest-"));
   workspaces.push(workspace);
   for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(workspace, path)), { recursive: true });
-    writeFileSync(join(workspace, path), content);
+    const target = join(workspace, path);
+    if (path.endsWith("/")) {
+      mkdirSync(target, { recursive: true });
+      continue;
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    if (content.linkTo !== undefined) symlinkSync(content.linkTo, target);
+    else if (content.fifo === true) execFileSync("mkfifo", [target]);
+    else writeFileSync(target, content);
   }
   return workspace;
 }
 
-function runManifest(files, requestFields = {}) {
-  const workspace = buildWorkspace(files);
+function runValidator(workspace, requestFields = {}) {
   const result = spawnSync(process.execPath, [manifestScript], {
     input: JSON.stringify({ workspace, ...requestFields }),
     encoding: "utf8",
+    timeout: 20_000,
   });
   return { status: result.status, stdout: result.stdout, output: JSON.parse(result.stdout) };
 }
 
+function runManifest(files, requestFields) {
+  return runValidator(buildWorkspace(files), requestFields);
+}
+
+function placeholderEvidenceFiles(text) {
+  let manifest;
+  try {
+    manifest = parse(text);
+  } catch {
+    return {};
+  }
+  const files = {};
+  for (const lists of Object.values(manifest?.evidence ?? {})) {
+    for (const key of ["paths", "prepared"]) {
+      const entries = Array.isArray(lists?.[key]) ? lists[key] : [];
+      for (const entry of entries) {
+        if (typeof entry === "string" && !/[*?]/.test(entry)) {
+          files[`${entry.replace(/\/$/, "")}/placeholder.txt`] = "";
+        }
+      }
+    }
+  }
+  return files;
+}
+
 function validate(manifestText, requestFields) {
-  return runManifest({ "reveng.yaml": manifestText }, requestFields).output;
+  const files = { ...placeholderEvidenceFiles(manifestText), "reveng.yaml": manifestText };
+  return runManifest(files, requestFields).output;
 }
 
 const WELL_FORMED_FIELDS = {
@@ -788,5 +821,204 @@ describe("manifest unread kind warning", () => {
     const output = validate(`${text}extra: 1\n`);
     assert.equal(output.valid, false);
     assert.deepEqual(output.warnings, []);
+  });
+});
+
+function selectionOutput(files, evidence) {
+  const manifest = manifestText({ evidence, lenses: NO_LENS_READS });
+  return runManifest({ ...files, "reveng.yaml": manifest }).output;
+}
+
+function noFileMatches(field, entry) {
+  return { field, message: `no file matches ${entry}` };
+}
+
+const PATHS_FIELD = "evidence.documentation.paths";
+
+describe("manifest evidence file selection", () => {
+  const SELECTING = [
+    ["a named file", { "docs/a.md": "x" }, "docs/a.md"],
+    ["an empty named file", { "docs/a.md": "" }, "docs/a.md"],
+    ["a named file whose entry ends in a slash", { "docs/a.md": "x" }, "docs/a.md/"],
+    ["a file in a named directory", { "docs/a.md": "x" }, "docs"],
+    ["a file in a directory whose entry ends in a slash", { "docs/a.md": "x" }, "docs/"],
+    ["a file three directories below a named directory", { "docs/a/b/c/d.md": "x" }, "docs/"],
+    ["a file beside a dot directory", { "docs/.git/a": "x", "docs/b.md": "x" }, "docs/"],
+    ["a file beside a dot file", { "docs/.env": "x", "docs/b.md": "x" }, "docs/"],
+    ["a file in a dot directory that the entry names", { "docs/.h/a.md": "x" }, "docs/.h/"],
+    ["a file below a dot directory that the entry ends in", { "docs/.h/a.md": "x" }, "docs/.h"],
+    ["a file below a top-level dot directory", { ".github/w/ci.yml": "x" }, ".github"],
+    ["a dot file that the entry names", { "docs/.env": "x" }, "docs/.env"],
+    [
+      "a file that a symbolic link names",
+      { "real/a.md": "x", "docs/l.md": { linkTo: "../real/a.md" } },
+      "docs/",
+    ],
+    [
+      "a file below a symbolic link to a directory",
+      { "real/a.md": "x", "docs/l": { linkTo: "../real" } },
+      "docs/",
+    ],
+    [
+      "a file beside a symbolic link to its own directory",
+      { "docs/a.md": "x", "docs/loop": { linkTo: "." } },
+      "docs/",
+    ],
+  ];
+  for (const [name, files, entry] of SELECTING) {
+    test(`selects ${name}`, () => {
+      const output = selectionOutput(files, { documentation: { paths: [entry] } });
+      assert.deepEqual(output.errors, []);
+      assert.equal(output.valid, true);
+    });
+  }
+
+  const SELECTING_NOTHING = [
+    ["a missing path", {}, "docs/"],
+    ["a missing file", { "docs/a.md": "x" }, "docs/b.md"],
+    ["an empty directory", { "docs/": "" }, "docs/"],
+    ["a directory that holds only empty directories", { "docs/a/b/": "" }, "docs/"],
+    ["an empty entry", { "docs/a.md": "x" }, ""],
+    ["a lone slash", { "docs/a.md": "x" }, "/"],
+    ["a directory that holds only a dot directory", { "docs/.h/a.md": "x" }, "docs/"],
+    ["a directory that holds only a dot file", { "docs/.env": "x" }, "docs/"],
+    ["a dot directory below the dot directory that the entry names", { ".a/.b/c": "x" }, ".a"],
+    ["a dot file below the dot directory that the entry names", { ".a/.b": "x" }, ".a"],
+    ["a dangling symbolic link", { "docs/l.md": { linkTo: "missing.md" } }, "docs/"],
+    ["a symbolic link loop", { "docs/loop": { linkTo: "." } }, "docs"],
+    ["a file below a path that names a file", { "docs/a.md": "x" }, "docs/a.md/b"],
+    ["a named pipe below a directory", { "docs/pipe": { fifo: true } }, "docs/"],
+    ["a named pipe that the entry names", { "docs/pipe": { fifo: true } }, "docs/pipe"],
+  ];
+  for (const [name, files, entry] of SELECTING_NOTHING) {
+    test(`reports an entry that selects ${name}`, () => {
+      const output = selectionOutput(files, { documentation: { paths: [entry] } });
+      assert.deepEqual(output.errors, [noFileMatches(PATHS_FIELD, entry)]);
+      assert.equal(output.valid, false);
+    });
+  }
+
+  test("reports an empty prepared directory under evidence.transcripts.prepared", () => {
+    const evidence = { transcripts: { paths: ["t/raw.vtt"], prepared: ["t/curated/"] } };
+    const output = selectionOutput({ "t/raw.vtt": "x", "t/curated/": "" }, evidence);
+    assert.deepEqual(output.errors, [
+      noFileMatches("evidence.transcripts.prepared", "t/curated/"),
+    ]);
+  });
+
+  test("reports an empty paths directory under the paths field and not the prepared field", () => {
+    const evidence = { transcripts: { paths: ["t/raw/"], prepared: ["t/curated.txt"] } };
+    const output = selectionOutput({ "t/raw/": "", "t/curated.txt": "x" }, evidence);
+    assert.deepEqual(output.errors, [noFileMatches("evidence.transcripts.paths", "t/raw/")]);
+  });
+
+  test("reports every entry that selects no file, in order, and not the entries that do", () => {
+    const files = { "docs/a.md": "x" };
+    const entries = ["gone/", "docs/", "also-gone.md", "docs/a.md"];
+    const output = selectionOutput(files, { documentation: { paths: entries } });
+    assert.deepEqual(output.errors, [
+      noFileMatches(PATHS_FIELD, "gone/"),
+      noFileMatches(PATHS_FIELD, "also-gone.md"),
+    ]);
+  });
+
+  test("reports the same missing entry once for each time it appears", () => {
+    const output = selectionOutput({}, { documentation: { paths: ["gone/", "gone/"] } });
+    assert.equal(output.errors.length, 2);
+  });
+
+  test("reports an entry under each kind that lists it", () => {
+    const evidence = {
+      documentation: { paths: ["gone/"] },
+      "database-source": { paths: ["gone/"] },
+    };
+    const output = selectionOutput({}, evidence);
+    assert.deepEqual(
+      output.errors.map((error) => error.field),
+      [PATHS_FIELD, "evidence.database-source.paths"],
+    );
+  });
+
+  test("resolves an entry against the workspace and not the working directory", () => {
+    const output = selectionOutput({}, { documentation: { paths: ["docs/", "package.json"] } });
+    assert.deepEqual(output.errors, [
+      noFileMatches(PATHS_FIELD, "docs/"),
+      noFileMatches(PATHS_FIELD, "package.json"),
+    ]);
+  });
+
+  test("makes every lens not ready when an entry selects no file", () => {
+    assertEveryLensNotReady(selectionOutput({}, { documentation: { paths: ["gone/"] } }));
+  });
+
+  test("reports an entry that selects no file beside the other errors", () => {
+    const evidence = { documentation: { paths: ["gone/"] } };
+    const text = manifestText({ evidence, lenses: NO_LENS_READS });
+    const { output } = runManifest({ "reveng.yaml": `${text}extra: 1\n` });
+    assert.deepEqual(output.errors, [
+      { field: "extra", message: "unknown key" },
+      noFileMatches(PATHS_FIELD, "gone/"),
+    ]);
+  });
+
+  test("reports a missing entry beside a wrongly typed list under the same kind", () => {
+    const output = selectionOutput({}, { documentation: { paths: ["gone/"], prepared: "x" } });
+    assert.deepEqual(output.errors, [
+      { field: "evidence.documentation.prepared", message: "must be a list of strings" },
+      noFileMatches(PATHS_FIELD, "gone/"),
+    ]);
+  });
+
+  test("reports only the type error for a list that is not a list of strings", () => {
+    const output = selectionOutput({}, { documentation: { paths: "gone/" } });
+    assert.deepEqual(output.errors, [{ field: PATHS_FIELD, message: "must be a list of strings" }]);
+  });
+
+  test("reports only the unknown kind, not its missing entries", () => {
+    const evidence = { documentation: { paths: ["a/"] }, sources: { paths: ["gone/"] } };
+    const output = selectionOutput({}, evidence);
+    assert.deepEqual(output.errors, [
+      { field: "evidence.sources", message: "unknown kind" },
+      noFileMatches(PATHS_FIELD, "a/"),
+    ]);
+  });
+
+  test("terminates on symbolic links that loop through two directories", () => {
+    const files = {
+      "docs/one/to-two": { linkTo: "../two" },
+      "docs/two/to-one": { linkTo: "../one" },
+      "docs/one/to-docs": { linkTo: ".." },
+      "docs/two/to-docs": { linkTo: ".." },
+    };
+    const output = selectionOutput(files, { documentation: { paths: ["docs"] } });
+    assert.deepEqual(output.errors, [noFileMatches(PATHS_FIELD, "docs")]);
+  });
+
+  test("finds a file after it leaves a symbolic link loop", () => {
+    const files = { "docs/loop/loop": { linkTo: ".." }, "docs/a/b.md": "x" };
+    const output = selectionOutput(files, { documentation: { paths: ["docs"] } });
+    assert.deepEqual(output.errors, []);
+  });
+
+  describe("without permission to read", { skip: process.getuid?.() === 0 }, () => {
+    const evidence = { documentation: { paths: ["docs/"] } };
+    const manifest = manifestText({ evidence, lenses: NO_LENS_READS });
+
+    test("selects a file that it cannot read, because it never reads content", () => {
+      const workspace = buildWorkspace({ "docs/a.md": "x", "reveng.yaml": manifest });
+      chmodSync(join(workspace, "docs/a.md"), 0o000);
+      assert.deepEqual(runValidator(workspace).output.errors, []);
+    });
+
+    test("reports a directory that it cannot list", () => {
+      const workspace = buildWorkspace({ "docs/a.md": "x", "reveng.yaml": manifest });
+      chmodSync(join(workspace, "docs"), 0o000);
+      try {
+        const { output } = runValidator(workspace);
+        assert.deepEqual(output.errors, [noFileMatches(PATHS_FIELD, "docs/")]);
+      } finally {
+        chmodSync(join(workspace, "docs"), 0o755);
+      }
+    });
   });
 });
