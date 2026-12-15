@@ -208,7 +208,9 @@ The defaults that `/skill:reveng-init` proposes:
     another run.
 - No pi-subagents notice about the command's run reaches the model in a later turn: a `context`
   handler drops each notice whose runs are all the launcher's own. A grouped notice that also
-  reports another run stays.
+  reports another run stays. The session keeps these notices across a `/reload` or a resumed
+  session, but the extension then starts again with no run ids. The launcher's own runs
+  therefore also include every run that a result entry in the session names.
 - If pi-subagents does not answer a `ping` within 5 seconds, the command reports
   `{ "verdict": "blocked", "checks": [ { "name": "pi-subagents", "status": "fail", "detail": "pi-subagents is not installed" } ] }`
   and starts nothing.
@@ -218,7 +220,9 @@ The defaults that `/skill:reveng-init` proposes:
   TUI shows the verdict and every check. In print mode, with or without `--mode json`, it writes
   the result as one line of JSON to stderr, with both a Node-run and a Bun-compiled pi (a
   Bun-compiled pi sends `console.log` output to stdout); stdout stays empty in text mode and
-  holds only the event stream in JSON mode.
+  holds only the event stream in JSON mode. The entry also holds the run id when the command
+  started a run. In print mode, the command adds that entry too, so that a resumed session
+  knows the run.
 - A command asks no question. It reads everything it needs from its arguments and the manifest.
 
 ### 3.4 `/reveng-doctor`
@@ -307,6 +311,8 @@ The defaults that `/skill:reveng-init` proposes:
     notice that also reports another run;
   - a notice about its own run is dropped from the model's context, and a grouped notice that
     also reports another run is kept;
+  - after `session_start`, a newly loaded extension drops a notice about a run that a result
+    entry in the session names;
   - a missing `ping` reply reports that pi-subagents is not installed;
   - a working directory below the Git root reports `blocked` with detail
     `start pi at <Git root>` and sends no `spawn`.
