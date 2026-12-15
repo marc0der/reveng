@@ -252,7 +252,7 @@ describe("launch spawn request", () => {
   });
 
   test("names the workflow by an absolute path under the workflows directory", async () => {
-    const { pi, runId, pending } = launching({ stage: { workflow: "reveng-doctor.js", args: () => ({}) } });
+    const { pi, runId, pending } = launching({ stage: { ...STAGE, workflow: "reveng-doctor.js", args: () => ({}) } });
     await settle();
     pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
     await pending;
@@ -263,7 +263,7 @@ describe("launch spawn request", () => {
 
   test("passes absolute package paths and the workspace to the args of the stage", async () => {
     const seen = [];
-    const stage = { workflow: "stage.js", args: (paths) => (seen.push(paths), { target: paths.workspace }) };
+    const stage = { ...STAGE, args: (paths) => (seen.push(paths), { target: paths.workspace }) };
     const { pi, ctx, runId, pending } = launching({ stage });
     await settle();
     pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
