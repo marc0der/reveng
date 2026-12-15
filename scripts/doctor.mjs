@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -105,6 +106,38 @@ function checkWorkspace(request) {
   };
 }
 
+function resolvesFrom(requireFromPackage, name) {
+  try {
+    requireFromPackage.resolve(name);
+    return true;
+  } catch (error) {
+    // An installed package that exports no require entry, such as an ESM-only one, still resolves.
+    return error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED";
+  }
+}
+
+function checkDependencies(request) {
+  try {
+    const packageManifest = join(request.packageRoot, "package.json");
+    const names = Object.keys(readJson(packageManifest).dependencies ?? {});
+    const requireFromPackage = createRequire(packageManifest);
+    if (!names.every((name) => resolvesFrom(requireFromPackage, name))) {
+      return {
+        name: "dependencies",
+        status: "fail",
+        detail: `run npm ci in ${request.packageRoot}`,
+      };
+    }
+    return {
+      name: "dependencies",
+      status: "ok",
+      detail: names.length === 0 ? "none" : names.join(", "),
+    };
+  } catch (error) {
+    return { name: "dependencies", status: "fail", detail: error.message };
+  }
+}
+
 const request = JSON.parse(readFileSync(0, "utf8"));
 const checks = [
   checkPackage(request),
@@ -112,6 +145,7 @@ const checks = [
   checkNode(),
   checkScripts(request),
   checkWorkspace(request),
+  checkDependencies(request),
 ];
 const verdict = checks.some((check) => check.status === "fail") ? "blocked" : "ok";
 console.log(JSON.stringify({ verdict, checks }));

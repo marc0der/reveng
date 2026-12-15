@@ -207,12 +207,183 @@ describe("doctor workspace check", () => {
     assert.equal(output.verdict, "ok");
   });
 
-  test("lists checks in the order package, pi-subagents, node, scripts, workspace", () => {
+  test("lists checks in the order package, pi-subagents, node, scripts, workspace, dependencies", () => {
     const { output } = runDoctor({ packageRoot: dir, scripts: dir, workspace: dir });
     assert.deepEqual(
       output.checks.map((check) => check.name),
-      ["package", "pi-subagents", "node", "scripts", "workspace"],
+      ["package", "pi-subagents", "node", "scripts", "workspace", "dependencies"],
     );
+  });
+});
+
+describe("doctor dependencies check", () => {
+  const ABSENT_PACKAGE = "reveng-absent-fake-package";
+  let dir;
+
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
+  });
+
+  after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function packageRootDepending(on, parent = dir) {
+    const packageRoot = mkdtempSync(join(parent, "package-"));
+    writeFileSync(
+      join(packageRoot, "package.json"),
+      JSON.stringify({ version: "0.3.0", dependencies: on }),
+    );
+    return packageRoot;
+  }
+
+  function install(parent, name, { manifest = {}, entry = "index.js" } = {}) {
+    const installed = join(parent, "node_modules", name);
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, "package.json"), JSON.stringify({ name, version: "1.0.0", ...manifest }));
+    if (entry !== null) {
+      writeFileSync(join(installed, entry), "");
+    }
+  }
+
+  const runDoctorIn = (packageRoot) => runDoctor({ packageRoot, scripts: dir });
+
+  test("reports ok with detail none when package.json lists no dependencies", () => {
+    const packageRoot = mkdtempSync(join(dir, "none-"));
+    writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ version: "0.3.0" }));
+    const { output } = runDoctorIn(packageRoot);
+    assert.deepEqual(checkNamed(output, "dependencies"), {
+      name: "dependencies",
+      status: "ok",
+      detail: "none",
+    });
+  });
+
+  test("reports ok with detail none when dependencies is an empty mapping", () => {
+    const { output } = runDoctorIn(packageRootDepending({}));
+    assert.deepEqual(checkNamed(output, "dependencies"), {
+      name: "dependencies",
+      status: "ok",
+      detail: "none",
+    });
+  });
+
+  test("reports an installed fake package as ok with its name", () => {
+    const packageRoot = packageRootDepending({ "fake-installed": "1.0.0" });
+    install(packageRoot, "fake-installed");
+    const { status, output } = runDoctorIn(packageRoot);
+    assert.equal(status, 0);
+    assert.deepEqual(checkNamed(output, "dependencies"), {
+      name: "dependencies",
+      status: "ok",
+      detail: "fake-installed",
+    });
+    assert.equal(output.verdict, "ok");
+  });
+
+  test("names every installed package in the order of package.json", () => {
+    const packageRoot = packageRootDepending({ "fake-second": "1.0.0", "fake-first": "1.0.0" });
+    install(packageRoot, "fake-first");
+    install(packageRoot, "fake-second");
+    const { output } = runDoctorIn(packageRoot);
+    assert.equal(checkNamed(output, "dependencies").detail, "fake-second, fake-first");
+  });
+
+  test("fails with the npm ci hint and blocks the verdict when a package is absent", () => {
+    const packageRoot = packageRootDepending({ [ABSENT_PACKAGE]: "1.0.0" });
+    const { status, output } = runDoctorIn(packageRoot);
+    assert.equal(status, 0);
+    assert.deepEqual(checkNamed(output, "dependencies"), {
+      name: "dependencies",
+      status: "fail",
+      detail: `run npm ci in ${packageRoot}`,
+    });
+    assert.equal(output.verdict, "blocked");
+  });
+
+  test("fails when one package resolves and another is absent", () => {
+    const packageRoot = packageRootDepending({ "fake-installed": "1.0.0", [ABSENT_PACKAGE]: "1.0.0" });
+    install(packageRoot, "fake-installed");
+    const { output } = runDoctorIn(packageRoot);
+    const check = checkNamed(output, "dependencies");
+    assert.equal(check.status, "fail");
+    assert.equal(check.detail, `run npm ci in ${packageRoot}`);
+  });
+
+  test("still reports every other check when a package is absent", () => {
+    const packageRoot = packageRootDepending({ [ABSENT_PACKAGE]: "1.0.0" });
+    const { output } = runDoctorIn(packageRoot);
+    assert.deepEqual(
+      output.checks.map((check) => [check.name, check.status]),
+      [
+        ["package", "ok"],
+        ["pi-subagents", "warn"],
+        ["node", "ok"],
+        ["scripts", "ok"],
+        ["workspace", "warn"],
+        ["dependencies", "fail"],
+      ],
+    );
+  });
+
+  test("fails when the package directory holds no entry file", () => {
+    const packageRoot = packageRootDepending({ "fake-hollow": "1.0.0" });
+    install(packageRoot, "fake-hollow", { entry: null });
+    const { output } = runDoctorIn(packageRoot);
+    assert.equal(checkNamed(output, "dependencies").status, "fail");
+  });
+
+  test("resolves a package installed in an ancestor node_modules directory", () => {
+    const outer = mkdtempSync(join(dir, "outer-"));
+    install(outer, "fake-hoisted");
+    const packageRoot = packageRootDepending({ "fake-hoisted": "1.0.0" }, join(outer, "node_modules"));
+    const { output } = runDoctorIn(packageRoot);
+    assert.equal(checkNamed(output, "dependencies").status, "ok");
+  });
+
+  test("reports an installed ESM-only package as ok", () => {
+    const packageRoot = packageRootDepending({ "fake-esm-only": "1.0.0" });
+    install(packageRoot, "fake-esm-only", {
+      manifest: { exports: { import: "./index.mjs" } },
+      entry: "index.mjs",
+    });
+    const { output } = runDoctorIn(packageRoot);
+    assert.deepEqual(checkNamed(output, "dependencies"), {
+      name: "dependencies",
+      status: "ok",
+      detail: "fake-esm-only",
+    });
+  });
+
+  test("resolves from the package root, not from the doctor script", () => {
+    const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+    const { output: own } = runDoctorIn(repositoryRoot);
+    assert.equal(checkNamed(own, "dependencies").status, "ok", "the repository root lacks npm ci");
+    const packageRoot = packageRootDepending({ yaml: "2.8.3" });
+    const { output } = runDoctorIn(packageRoot);
+    assert.deepEqual(checkNamed(output, "dependencies"), {
+      name: "dependencies",
+      status: "fail",
+      detail: `run npm ci in ${packageRoot}`,
+    });
+  });
+
+  test("fails with the read error when package.json is missing", () => {
+    const packageRoot = mkdtempSync(join(dir, "missing-"));
+    const { status, output } = runDoctorIn(packageRoot);
+    const check = checkNamed(output, "dependencies");
+    assert.equal(status, 0);
+    assert.equal(check.status, "fail");
+    assert.match(check.detail, /ENOENT/);
+    assert.match(check.detail, /package\.json/);
+    assert.equal(output.verdict, "blocked");
+  });
+
+  test("fails when package.json is not JSON", () => {
+    const packageRoot = mkdtempSync(join(dir, "broken-"));
+    writeFileSync(join(packageRoot, "package.json"), "{ not json");
+    const { output } = runDoctorIn(packageRoot);
+    assert.equal(checkNamed(output, "dependencies").status, "fail");
   });
 });
 
