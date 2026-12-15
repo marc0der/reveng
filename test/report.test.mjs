@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import reveng from "../extensions/index.js";
 import { RESULT_ENTRY_TYPE, renderResultEntry, reportResult } from "../extensions/report.js";
+import { createFakePi } from "./lib/fake-pi.mjs";
 
 const BLOCKED = {
   verdict: "blocked",
@@ -10,11 +11,6 @@ const BLOCKED = {
     { name: "pi-subagents", status: "fail", detail: "pi-subagents is not installed" },
   ],
 };
-
-function recordingPi() {
-  const entries = [];
-  return { entries, appendEntry: (type, data) => entries.push({ type, data }) };
-}
 
 function captureStreams(run) {
   const writes = { stdout: [], stderr: [] };
@@ -31,7 +27,7 @@ function captureStreams(run) {
 }
 
 function report(hasUI, result) {
-  const pi = recordingPi();
+  const pi = createFakePi();
   const writes = captureStreams(() => reportResult(pi, { hasUI }, result));
   return { entries: pi.entries, ...writes };
 }
@@ -166,8 +162,8 @@ describe("renderResultEntry", () => {
 
 describe("extension entry registration", () => {
   test("registers renderResultEntry for the result entry type", () => {
-    const registered = [];
-    reveng({ registerEntryRenderer: (type, renderer) => registered.push([type, renderer]) });
-    assert.deepEqual(registered, [[RESULT_ENTRY_TYPE, renderResultEntry]]);
+    const pi = createFakePi();
+    reveng(pi);
+    assert.deepEqual([...pi.renderers], [[RESULT_ENTRY_TYPE, renderResultEntry]]);
   });
 });
