@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { isAbsolute, join } from "node:path";
 import { describe, test } from "node:test";
 import { createLauncher, createRpc } from "../extensions/launcher.js";
-import { createFakePi, createTimerSpy } from "./lib/fake-pi.mjs";
+import { PACKAGE_ROOT, SCRIPTS_DIR, WORKFLOWS_DIR } from "../extensions/paths.js";
+import { createFakePi, createTimerSpy, fakeContext } from "./lib/fake-pi.mjs";
 
 const REQUEST_CHANNEL = "subagents:rpc:v1:request";
+const COMPLETE_CHANNEL = "subagent:async-complete";
 const replyChannel = (requestId) => `subagents:rpc:v1:reply:${requestId}`;
 
 const PENDING = Symbol("pending");
@@ -210,5 +213,233 @@ describe("rpc cleanup", () => {
     const pi = createFakePi();
     assert.equal(await createRpc(pi)("ping", undefined, 20), undefined);
     assert.equal(pi.totalListenerCount(), 0);
+  });
+});
+
+const STAGE = { workflow: "stage.js", args: (paths) => paths };
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+function launching({ stage = STAGE, ctx = fakeContext(), runId = "run-1", options } = {}) {
+  const pi = createFakePi();
+  pi.answer("spawn", () => ({ success: true, data: { details: { runId } } }));
+  const launcher = createLauncher(pi, options);
+  return { pi, ctx, runId, launcher, pending: launcher.launch(stage, ctx) };
+}
+
+const completed = (runId, value) => ({ runId, success: true, state: "complete", workflow: { value } });
+
+const blockedBy = (name, detail) => ({ verdict: "blocked", checks: [{ name, status: "fail", detail }] });
+
+describe("launch spawn request", () => {
+  test("sends one spawn request with the workflow, cwd, args and control", async () => {
+    const { pi, ctx, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "ok", checks: [] }));
+    await pending;
+    const spawns = pi.requests.filter((request) => request.method === "spawn");
+    assert.equal(spawns.length, 1);
+    assert.deepEqual(spawns[0].params, {
+      workflow: join(WORKFLOWS_DIR, "stage.js"),
+      cwd: ctx.cwd,
+      args: { packageRoot: PACKAGE_ROOT, scripts: SCRIPTS_DIR, workspace: ctx.cwd },
+      control: { enabled: false },
+    });
+  });
+
+  test("names the workflow by an absolute path under the workflows directory", async () => {
+    const { pi, runId, pending } = launching({ stage: { workflow: "reveng-doctor.js", args: () => ({}) } });
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+    const { workflow } = pi.requests.find((request) => request.method === "spawn").params;
+    assert.equal(workflow, join(WORKFLOWS_DIR, "reveng-doctor.js"));
+    assert.ok(isAbsolute(workflow));
+  });
+
+  test("passes absolute package paths and the workspace to the args of the stage", async () => {
+    const seen = [];
+    const stage = { workflow: "stage.js", args: (paths) => (seen.push(paths), { target: paths.workspace }) };
+    const { pi, ctx, runId, pending } = launching({ stage });
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+    assert.deepEqual(seen, [{ packageRoot: PACKAGE_ROOT, scripts: SCRIPTS_DIR, workspace: ctx.cwd }]);
+    for (const path of Object.values(seen[0])) assert.ok(isAbsolute(path));
+    assert.deepEqual(pi.requests.find((request) => request.method === "spawn").params.args, { target: ctx.cwd });
+  });
+});
+
+describe("launch result", () => {
+  test("returns the value of the workflow when the run succeeds", async () => {
+    const value = { verdict: "ok", checks: [{ name: "node", status: "ok", detail: "v24" }] };
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, value));
+    assert.deepEqual(await pending, value);
+  });
+
+  test("keeps waiting after a completion for another run id", async () => {
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed("run-other", { verdict: "foreign", checks: [] }));
+    assert.equal(await isPending(pending), true);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "own", checks: [] }));
+    assert.equal((await pending).verdict, "own");
+  });
+
+  test("ignores a completion that holds no run id", async () => {
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, undefined);
+    pi.events.emit(COMPLETE_CHANNEL, { success: true, workflow: { value: { verdict: "none" } } });
+    assert.equal(await isPending(pending), true);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "own" }));
+    assert.equal((await pending).verdict, "own");
+  });
+
+  test("gives each of two concurrent launches the completion of its own run", async () => {
+    const pi = createFakePi();
+    const runIds = ["run-1", "run-2"];
+    pi.answer("spawn", () => ({ success: true, data: { details: { runId: runIds.shift() } } }));
+    const launcher = createLauncher(pi);
+    const first = launcher.launch(STAGE, fakeContext());
+    const second = launcher.launch(STAGE, fakeContext());
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed("run-2", { verdict: "second" }));
+    pi.events.emit(COMPLETE_CHANNEL, completed("run-1", { verdict: "first" }));
+    assert.equal((await first).verdict, "first");
+    assert.equal((await second).verdict, "second");
+  });
+
+  test("reports a blocked run check that names the state of a failed run", async () => {
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, { runId, success: false, state: "failed" });
+    assert.deepEqual(await pending, blockedBy("run", "workflow ended with state failed"));
+  });
+
+  test("names a different state in the run check", async () => {
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, { runId, success: false, state: "stopped" });
+    assert.deepEqual(await pending, blockedBy("run", "workflow ended with state stopped"));
+  });
+
+  test("names an unknown state when a failed run reports none", async () => {
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, { runId, success: false });
+    assert.deepEqual(await pending, blockedBy("run", "workflow ended with state unknown"));
+  });
+
+  test("ignores the workflow value of a run that did not succeed", async () => {
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, { runId, success: false, state: "failed", workflow: { value: { verdict: "ok" } } });
+    assert.equal((await pending).verdict, "blocked");
+  });
+
+  test("reports a blocked run check when a successful run returns nothing", async () => {
+    const { pi, runId, pending } = launching();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, { runId, success: true, state: "complete" });
+    assert.deepEqual(await pending, blockedBy("run", "workflow ended with state complete and returned no result"));
+  });
+});
+
+describe("launch spawn failure", () => {
+  function launchingWithReply(reply) {
+    const pi = createFakePi();
+    pi.answer("spawn", () => reply);
+    const launcher = createLauncher(pi);
+    return { pi, pending: launcher.launch(STAGE, fakeContext()) };
+  }
+
+  test("reports a blocked spawn check with the code and message of a refusal, and waits for nothing", async () => {
+    const { pi, pending } = launchingWithReply({
+      success: false,
+      error: { code: "invalid_params", message: "workflow is missing" },
+    });
+    assert.equal(await isPending(pending), false);
+    assert.deepEqual(await pending, blockedBy("spawn", "invalid_params: workflow is missing"));
+    assert.equal(pi.listenerCount(COMPLETE_CHANNEL), 1);
+  });
+
+  test("reports the refusal, not a wait, when a refused reply also names a run", async () => {
+    const { pending } = launchingWithReply({
+      success: false,
+      error: { code: "execution_failed", message: "no" },
+      data: { details: { runId: "run-1" } },
+    });
+    assert.equal(await isPending(pending), false);
+    assert.deepEqual(await pending, blockedBy("spawn", "execution_failed: no"));
+  });
+
+  test("names an unknown code and a generic message for a refusal without an error", async () => {
+    const { pending } = launchingWithReply({ success: false });
+    assert.deepEqual(await pending, blockedBy("spawn", "unknown: spawn was refused"));
+  });
+
+  test("reports a blocked spawn check when a successful reply names no run", async () => {
+    const { pending } = launchingWithReply({ success: true, data: { details: {} } });
+    assert.deepEqual(await pending, blockedBy("spawn", "no_run_id: the spawn reply names no run"));
+  });
+
+  test("reports a blocked spawn check when the run id is not a non-empty string", async () => {
+    for (const runId of ["", 7, null]) {
+      const { pending } = launchingWithReply({ success: true, data: { details: { runId } } });
+      assert.deepEqual(await pending, blockedBy("spawn", "no_run_id: the spawn reply names no run"));
+    }
+  });
+
+  test("reports a blocked spawn check when pi-subagents does not reply", async () => {
+    const pi = createFakePi();
+    const timers = createTimerSpy();
+    const pending = createLauncher(pi, { timers }).launch(STAGE, fakeContext());
+    assert.deepEqual(timers.timers.map((timer) => timer.ms), [10000]);
+    timers.fire(timers.timers[0]);
+    assert.deepEqual(await pending, blockedBy("spawn", "no_reply: pi-subagents did not answer spawn within 10000 ms"));
+  });
+});
+
+describe("launch completion listener", () => {
+  test("registers one completion listener when the launcher is created", () => {
+    const pi = createFakePi();
+    createLauncher(pi);
+    assert.equal(pi.listenerCount(COMPLETE_CHANNEL), 1);
+    assert.equal(pi.totalListenerCount(), 1);
+  });
+
+  test("awaits the run of the spawn reply until its completion arrives", async () => {
+    const { pi, runId, launcher, pending } = launching();
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+    await settle();
+    assert.deepEqual(launcher.awaitedRunIds(), [runId]);
+    pi.events.emit(COMPLETE_CHANNEL, completed("run-other", {}));
+    assert.deepEqual(launcher.awaitedRunIds(), [runId]);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+    await pending;
+  });
+
+  test("awaits no run after a refused spawn", async () => {
+    const pi = createFakePi();
+    pi.answer("spawn", () => ({ success: false, error: { code: "invalid_params", message: "no" } }));
+    const launcher = createLauncher(pi);
+    await launcher.launch(STAGE, fakeContext());
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+  });
+
+  test("adds no listener and leaves no timer while it waits and after it returns", async () => {
+    const timers = createTimerSpy();
+    const { pi, runId, pending } = launching({ options: { timers } });
+    await settle();
+    assert.equal(pi.listenerCount(COMPLETE_CHANNEL), 1);
+    assert.equal(pi.totalListenerCount(), 1);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+    assert.equal(pi.totalListenerCount(), 1);
+    assert.deepEqual(timers.activeTimers(), []);
   });
 });
