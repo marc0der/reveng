@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { parseDocument } from "yaml";
 
 const DEFAULT_MANIFEST = "reveng.yaml";
@@ -177,23 +177,62 @@ function matchSegments(patternSegments, pathSegments) {
   return false;
 }
 
+function patternSegmentsOf(entry) {
+  return posix.normalize(entry.replace(/\/$/, "")).split("/");
+}
+
+function walkStart(workspace, patternSegments) {
+  const wildcardIndex = patternSegments.findIndex((segment) => GLOB_CHARACTER.test(segment));
+  const literalSegments =
+    wildcardIndex === -1 ? patternSegments : patternSegments.slice(0, wildcardIndex);
+  return join(workspace, ...literalSegments);
+}
+
 function selectGlobbedFiles(workspace, patternSegments) {
-  const literalLength = patternSegments.findIndex((segment) => GLOB_CHARACTER.test(segment));
-  const literalSegments = patternSegments.slice(0, literalLength);
   const entersName = (name) =>
     isVisibleName(name) || patternSegments.some((segment) => matchesName(segment, name));
-  return filesAt(join(workspace, ...literalSegments), new Set(), entersName).filter((path) =>
+  return filesAt(walkStart(workspace, patternSegments), new Set(), entersName).filter((path) =>
     matchSegments(patternSegments, relative(workspace, path).split(sep)),
   );
 }
 
 function selectFiles(workspace, entry) {
-  const name = entry.replace(/\/$/, "");
-  if (name === "") return [];
-  const patternSegments = posix.normalize(name).split("/");
+  if (entry.replace(/\/$/, "") === "") return [];
+  const patternSegments = patternSegmentsOf(entry);
   return patternSegments.some((segment) => GLOB_CHARACTER.test(segment))
     ? selectGlobbedFiles(workspace, patternSegments)
-    : filesAt(join(workspace, name), new Set());
+    : filesAt(walkStart(workspace, patternSegments), new Set());
+}
+
+function isInside(realRoot, realPath) {
+  const relation = relative(realRoot, realPath);
+  return relation !== ".." && !relation.startsWith(`..${sep}`);
+}
+
+function realPathOfNearestAncestor(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return realPathOfNearestAncestor(dirname(path));
+  }
+}
+
+function resolvesOutside(realRoot, path) {
+  return !isInside(realRoot, realPathOfNearestAncestor(path));
+}
+
+function absolutePathMessage(entry) {
+  return `${entry} is an absolute path`;
+}
+
+function leavesWorkspaceMessage(entry) {
+  return `${entry} leaves the workspace`;
+}
+
+function containmentMessage(entry, startPath, realRoot) {
+  if (isAbsolute(entry)) return absolutePathMessage(entry);
+  if (resolvesOutside(realRoot, startPath)) return leavesWorkspaceMessage(entry);
+  return undefined;
 }
 
 function entryLists(evidence) {
@@ -208,12 +247,45 @@ function entryLists(evidence) {
   );
 }
 
-function checkSelections(evidence, workspace) {
-  return entryLists(evidence).flatMap(({ field, entries }) =>
-    entries
-      .filter((entry) => selectFiles(workspace, entry).length === 0)
-      .map((entry) => problem(field, `no file matches ${entry}`)),
+function selectionMessage(entry, workspace, realRoot) {
+  const message = containmentMessage(
+    entry,
+    walkStart(workspace, patternSegmentsOf(entry)),
+    realRoot,
   );
+  if (message !== undefined) return message;
+  const files = selectFiles(workspace, entry);
+  if (files.some((file) => resolvesOutside(realRoot, file))) return leavesWorkspaceMessage(entry);
+  return files.length === 0 ? `no file matches ${entry}` : undefined;
+}
+
+function checkSelections(evidence, workspace, realRoot) {
+  return entryLists(evidence).flatMap(({ field, entries }) =>
+    entries.flatMap((entry) => {
+      const message = selectionMessage(entry, workspace, realRoot);
+      return message === undefined ? [] : [problem(field, message)];
+    }),
+  );
+}
+
+function placedEntries(manifest) {
+  const standards = isStringList(manifest.standards)
+    ? manifest.standards.map((entry) => ({ field: "standards", entry }))
+    : [];
+  const outputs = isMapping(manifest.outputs)
+    ? OUTPUT_KEYS.filter((key) => typeof manifest.outputs[key] === "string").map((key) => ({
+        field: `outputs.${key}`,
+        entry: manifest.outputs[key],
+      }))
+    : [];
+  return [...standards, ...outputs];
+}
+
+function checkPlacements(manifest, workspace, realRoot) {
+  return placedEntries(manifest).flatMap(({ field, entry }) => {
+    const message = containmentMessage(entry, join(workspace, entry), realRoot);
+    return message === undefined ? [] : [problem(field, message)];
+  });
 }
 
 function checkLenses(lenses, evidence) {
@@ -252,15 +324,17 @@ function checkOutputs(outputs) {
 }
 
 function checkManifest(manifest, workspace) {
+  const realRoot = realpathSync(workspace);
   const errors = checkTopLevel(manifest);
   if (Object.hasOwn(manifest, "evidence")) {
     errors.push(...checkEvidence(manifest.evidence));
-    errors.push(...checkSelections(manifest.evidence, workspace));
+    errors.push(...checkSelections(manifest.evidence, workspace, realRoot));
   }
   if (Object.hasOwn(manifest, "lenses")) {
     errors.push(...checkLenses(manifest.lenses, manifest.evidence));
   }
   if (Object.hasOwn(manifest, "outputs")) errors.push(...checkOutputs(manifest.outputs));
+  errors.push(...checkPlacements(manifest, workspace, realRoot));
   return errors;
 }
 

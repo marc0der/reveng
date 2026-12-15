@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -824,9 +824,13 @@ describe("manifest unread kind warning", () => {
   });
 });
 
-function selectionOutput(files, evidence) {
-  const manifest = manifestText({ evidence, lenses: NO_LENS_READS });
+function manifestOutput(files, fields) {
+  const manifest = manifestText({ lenses: NO_LENS_READS, ...fields });
   return runManifest({ ...files, "reveng.yaml": manifest }).output;
+}
+
+function selectionOutput(files, evidence) {
+  return manifestOutput(files, { evidence });
 }
 
 function noFileMatches(field, entry) {
@@ -879,7 +883,6 @@ describe("manifest evidence file selection", () => {
     ["an empty directory", { "docs/": "" }, "docs/"],
     ["a directory that holds only empty directories", { "docs/a/b/": "" }, "docs/"],
     ["an empty entry", { "docs/a.md": "x" }, ""],
-    ["a lone slash", { "docs/a.md": "x" }, "/"],
     ["a directory that holds only a dot directory", { "docs/.h/a.md": "x" }, "docs/"],
     ["a directory that holds only a dot file", { "docs/.env": "x" }, "docs/"],
     ["a dot directory below the dot directory that the entry names", { ".a/.b/c": "x" }, ".a"],
@@ -1230,5 +1233,326 @@ describe("manifest glob file selection", () => {
       chmodSync(join(workspace, "docs/a.md"), 0o000);
       assert.deepEqual(runValidator(workspace).output.errors, []);
     });
+  });
+});
+
+function absolutePath(field, entry) {
+  return { field, message: `${entry} is an absolute path` };
+}
+
+function leavesWorkspace(field, entry) {
+  return { field, message: `${entry} leaves the workspace` };
+}
+
+function outsideDirectory() {
+  return buildWorkspace({ "a.md": "x", "sub/b.md": "x", "std.md": "x" });
+}
+
+function placementOutput(files, changes) {
+  const evidence = { documentation: { paths: ["docs/a.md"] } };
+  return manifestOutput({ "docs/a.md": "x", ...files }, { evidence, ...changes });
+}
+
+function evidencePaths(...entries) {
+  return { evidence: { documentation: { paths: entries } } };
+}
+
+function outputsWith(outputs) {
+  return { outputs: { ...WELL_FORMED_FIELDS.outputs, ...outputs } };
+}
+
+describe("manifest absolute paths", () => {
+  const ABSOLUTE_ENTRIES = [
+    ["a file", "/docs/a.md"],
+    ["a directory", "/docs/"],
+    ["a lone slash", "/"],
+    ["a glob", "/docs/**"],
+    ["a glob with a final wildcard", "/docs/*.md"],
+    ["a path that climbs out", "/docs/../../etc"],
+  ];
+  for (const [name, entry] of ABSOLUTE_ENTRIES) {
+    test(`reports an evidence entry that is ${name} as an absolute path only`, () => {
+      const output = placementOutput({}, evidencePaths(entry));
+      assert.deepEqual(output.errors, [absolutePath(PATHS_FIELD, entry)]);
+      assert.equal(output.valid, false);
+    });
+  }
+
+  test("reports an absolute path whose file exists inside the workspace", () => {
+    const workspace = buildWorkspace({ "docs/a.md": "x" });
+    const entry = join(workspace, "docs/a.md");
+    const manifest = manifestText({ ...evidencePaths(entry), lenses: NO_LENS_READS });
+    writeFileSync(join(workspace, "reveng.yaml"), manifest);
+    assert.deepEqual(runValidator(workspace).output.errors, [absolutePath(PATHS_FIELD, entry)]);
+  });
+
+  test("reports an absolute prepared entry under the prepared field", () => {
+    const evidence = { transcripts: { paths: ["t/raw.vtt"], prepared: ["/t/curated.txt"] } };
+    const output = placementOutput({ "t/raw.vtt": "x", "t/curated.txt": "x" }, { evidence });
+    assert.deepEqual(output.errors, [
+      absolutePath("evidence.transcripts.prepared", "/t/curated.txt"),
+    ]);
+  });
+
+  test("reports every absolute entry in order and not the relative entries", () => {
+    const output = placementOutput({}, evidencePaths("/one/", "docs/a.md", "/two.md"));
+    assert.deepEqual(output.errors, [
+      absolutePath(PATHS_FIELD, "/one/"),
+      absolutePath(PATHS_FIELD, "/two.md"),
+    ]);
+  });
+
+  test("accepts a relative entry that starts with ./", () => {
+    const output = placementOutput({}, evidencePaths("./docs/a.md"));
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("reports an absolute standards entry under standards", () => {
+    const output = placementOutput({ "house/std.md": "x" }, { standards: ["/house/std.md"] });
+    assert.deepEqual(output.errors, [absolutePath("standards", "/house/std.md")]);
+  });
+
+  test("reports each absolute standards entry and not the relative one", () => {
+    const standards = ["/one.md", "house/std.md", "/two.md"];
+    const output = placementOutput({ "house/std.md": "x" }, { standards });
+    assert.deepEqual(output.errors, [
+      absolutePath("standards", "/one.md"),
+      absolutePath("standards", "/two.md"),
+    ]);
+  });
+
+  for (const [key, value] of [
+    ["analyses", "/reveng/analyses/"],
+    ["prd", "/reveng/PRD.md"],
+    ["features", "/reveng/features/"],
+  ]) {
+    test(`reports an absolute outputs.${key} under that field`, () => {
+      const output = placementOutput({}, outputsWith({ [key]: value }));
+      assert.deepEqual(output.errors, [absolutePath(`outputs.${key}`, value)]);
+    });
+  }
+
+  test("reports an absolute output beside the shape error of the same output", () => {
+    const output = placementOutput({}, outputsWith({ analyses: "/reveng/analyses" }));
+    assert.deepEqual(output.errors, [
+      { field: "outputs.analyses", message: "must end in /" },
+      absolutePath("outputs.analyses", "/reveng/analyses"),
+    ]);
+  });
+
+  test("makes every lens not ready when a path is absolute", () => {
+    assertEveryLensNotReady(placementOutput({}, evidencePaths("/docs/")));
+  });
+});
+
+describe("manifest paths that leave the workspace", () => {
+  const LEAVING_ENTRIES = [
+    ["a missing directory beside the workspace", "../gone/"],
+    ["the parent directory", ".."],
+    ["the parent directory with a final slash", "../"],
+    ["a file that a subdirectory climbs out to", "docs/../../gone/a.md"],
+    ["a glob below the parent directory", "../*.md"],
+    ["a ** glob below the parent directory", "../**"],
+    ["a glob that a subdirectory climbs out to", "docs/../../**/*.md"],
+  ];
+  for (const [name, entry] of LEAVING_ENTRIES) {
+    test(`reports an evidence entry for ${name} as leaving only`, () => {
+      const output = placementOutput({}, evidencePaths(entry));
+      assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, entry)]);
+      assert.equal(output.valid, false);
+    });
+  }
+
+  test("reports a sibling directory that holds files as leaving", () => {
+    const sibling = basename(outsideDirectory());
+    const entry = `../${sibling}/`;
+    const output = placementOutput({}, evidencePaths(entry));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, entry)]);
+  });
+
+  test("reports a leaving prepared entry under the prepared field", () => {
+    const evidence = { transcripts: { paths: ["t/raw.vtt"], prepared: ["../curated/"] } };
+    const output = placementOutput({ "t/raw.vtt": "x" }, { evidence });
+    assert.deepEqual(output.errors, [
+      leavesWorkspace("evidence.transcripts.prepared", "../curated/"),
+    ]);
+  });
+
+  test("reports every leaving entry in order and not the entries that stay", () => {
+    const output = placementOutput({}, evidencePaths("../a/", "docs/a.md", "../b.md"));
+    assert.deepEqual(output.errors, [
+      leavesWorkspace(PATHS_FIELD, "../a/"),
+      leavesWorkspace(PATHS_FIELD, "../b.md"),
+    ]);
+  });
+
+  test("accepts an entry that climbs out and back into the workspace", () => {
+    const output = placementOutput({}, evidencePaths("docs/../docs/a.md"));
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("accepts a directory whose name starts with two dots", () => {
+    const evidence = evidencePaths("..data/");
+    const output = placementOutput({ "..data/a.md": "x" }, evidence);
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("makes every lens not ready when an entry leaves the workspace", () => {
+    assertEveryLensNotReady(placementOutput({}, evidencePaths("../gone/")));
+  });
+
+  test("reports a leaving standards entry under standards", () => {
+    const output = placementOutput({}, { standards: ["../std.md"] });
+    assert.deepEqual(output.errors, [leavesWorkspace("standards", "../std.md")]);
+  });
+
+  test("reports a leaving standards entry that a subdirectory climbs out to", () => {
+    const output = placementOutput({}, { standards: ["docs/../../std.md"] });
+    assert.deepEqual(output.errors, [leavesWorkspace("standards", "docs/../../std.md")]);
+  });
+
+  for (const [key, value] of [
+    ["analyses", "../reveng/analyses/"],
+    ["prd", "../PRD.md"],
+    ["features", "docs/../../features/"],
+  ]) {
+    test(`reports an outputs.${key} that leaves the workspace`, () => {
+      const output = placementOutput({}, outputsWith({ [key]: value }));
+      assert.deepEqual(output.errors, [leavesWorkspace(`outputs.${key}`, value)]);
+    });
+  }
+
+  test("reports a leaving standards entry after the errors of the other fields", () => {
+    const output = placementOutput({}, { standards: ["../std.md"], extra: 1 });
+    assert.deepEqual(output.errors, [
+      { field: "extra", message: "unknown key" },
+      leavesWorkspace("standards", "../std.md"),
+    ]);
+  });
+});
+
+describe("manifest symbolic links that leave the workspace", () => {
+  test("reports an entry that names a symbolic link to an outside directory", () => {
+    const files = { "docs/link": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, evidencePaths("docs/link/"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/link/")]);
+  });
+
+  test("reports an entry that names a symbolic link to an outside file", () => {
+    const files = { "docs/l.md": { linkTo: join(outsideDirectory(), "a.md") } };
+    const output = placementOutput(files, evidencePaths("docs/l.md"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/l.md")]);
+  });
+
+  test("reports a missing path below a symbolic link to an outside directory as leaving", () => {
+    const files = { "docs/link": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, evidencePaths("docs/link/gone/"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/link/gone/")]);
+  });
+
+  test("reports a glob below a symbolic link to an outside directory", () => {
+    const files = { "docs/link": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, evidencePaths("docs/link/**"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/link/**")]);
+  });
+
+  test("reports a directory entry once for every outside file below a link inside it", () => {
+    const files = { "docs/link": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, evidencePaths("docs/"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/")]);
+  });
+
+  test("reports a directory entry whose link names an outside file", () => {
+    const files = { "docs/l.md": { linkTo: join(outsideDirectory(), "a.md") } };
+    const output = placementOutput(files, evidencePaths("docs/"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/")]);
+  });
+
+  test("reports a glob whose wildcard reaches an outside file through a link", () => {
+    const files = { "docs/link": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, evidencePaths("docs/*/a.md"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/*/a.md")]);
+  });
+
+  test("reports a ** glob that reaches an outside file through a link", () => {
+    const files = { "docs/link": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, evidencePaths("docs/**/b.md"));
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/**/b.md")]);
+  });
+
+  test("reports the entry under the prepared field when its link leaves", () => {
+    const evidence = { transcripts: { paths: ["t/raw.vtt"], prepared: ["t/curated/"] } };
+    const files = { "t/raw.vtt": "x", "t/curated/link": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, { evidence });
+    assert.deepEqual(output.errors, [
+      leavesWorkspace("evidence.transcripts.prepared", "t/curated/"),
+    ]);
+  });
+
+  test("ignores a link to an outside directory that the glob never selects", () => {
+    const files = { "docs/ref": { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, evidencePaths("docs/*.md"));
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("accepts a link whose real path stays inside the workspace", () => {
+    const files = { "real/a.md": "x", "docs/link": { linkTo: "../real" } };
+    const output = placementOutput(files, evidencePaths("docs/**"));
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("reports a standards file that is a link to an outside file", () => {
+    const files = { "house/std.md": { linkTo: join(outsideDirectory(), "std.md") } };
+    const output = placementOutput(files, { standards: ["house/std.md"] });
+    assert.deepEqual(output.errors, [leavesWorkspace("standards", "house/std.md")]);
+  });
+
+  test("accepts a standards file that is a link to a file inside the workspace", () => {
+    const files = { "real/std.md": "x", "house/std.md": { linkTo: "../real/std.md" } };
+    const output = placementOutput(files, { standards: ["house/std.md"] });
+    assert.deepEqual(output.errors, []);
+  });
+
+  test("reports every output below a link to an outside directory", () => {
+    const files = { reveng: { linkTo: outsideDirectory() } };
+    const output = placementOutput(files, {});
+    assert.deepEqual(output.errors, [
+      leavesWorkspace("outputs.analyses", "reveng/analyses/"),
+      leavesWorkspace("outputs.prd", "reveng/PRD.md"),
+      leavesWorkspace("outputs.features", "reveng/features/"),
+    ]);
+  });
+
+  test("accepts outputs that name directories and files that do not exist yet", () => {
+    const output = placementOutput({}, {});
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("accepts every path when the workspace is reached through a symbolic link", () => {
+    const workspace = buildWorkspace({ "docs/a.md": "x", "house/std.md": "x" });
+    const evidence = { documentation: { paths: ["docs/**", "docs/a.md", "docs/"] } };
+    const manifest = manifestText({ evidence, lenses: NO_LENS_READS, standards: ["house/std.md"] });
+    writeFileSync(join(workspace, "reveng.yaml"), manifest);
+    const entrance = join(buildWorkspace({}), "entrance");
+    symlinkSync(workspace, entrance);
+    const { output } = runValidator(entrance);
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("reports an outside link when the workspace is reached through a symbolic link", () => {
+    const workspace = buildWorkspace({ "docs/link": { linkTo: outsideDirectory() } });
+    const manifest = manifestText({ ...evidencePaths("docs/"), lenses: NO_LENS_READS });
+    writeFileSync(join(workspace, "reveng.yaml"), manifest);
+    const entrance = join(buildWorkspace({}), "entrance");
+    symlinkSync(workspace, entrance);
+    const { output } = runValidator(entrance);
+    assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/")]);
   });
 });
