@@ -615,7 +615,10 @@ describe("launch time limit", () => {
   const limitedStage = { ...STAGE, timeLimitMs: LIMIT_MS };
   const acknowledged = { success: true, data: { state: "stopping" } };
   const refused = { success: false, error: { code: "not_found", message: "no live run" } };
+  const DEFAULT_STOP_TIMEOUT_MS = 10000;
+  const DEFAULT_RELEASE_MS = 2000;
   const limitTimer = (timers) => timers.timers.find((timer) => timer.ms === LIMIT_MS);
+  const stopTimer = (timers) => timers.activeTimers().find((timer) => timer.ms === DEFAULT_STOP_TIMEOUT_MS);
   const stopRequests = (pi) => pi.requests.filter((request) => request.method === "stop");
 
   function limited({ stopReply, options } = {}) {
@@ -710,7 +713,7 @@ describe("launch time limit", () => {
     timers.fire(limitTimer(timers));
     await settle();
     pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "late" }));
-    timers.fire(timers.activeTimers()[0]);
+    timers.fire(stopTimer(timers));
     assert.deepEqual(await pending, blockedBy("timeout", `no result within ${LIMIT_MS} ms; stop was not acknowledged`));
   });
 
@@ -723,24 +726,24 @@ describe("launch time limit", () => {
     assert.deepEqual(timers.activeTimers(), []);
   });
 
-  test("leaves no timer, completion entry or extra listener after a timeout", async () => {
+  test("leaves no timer but the reservation release, completion entry or extra listener after a timeout", async () => {
     const { pi, launcher, timers, pending } = limited({ stopReply: acknowledged });
     await settle();
     timers.fire(limitTimer(timers));
     await pending;
-    assert.deepEqual(timers.activeTimers(), []);
+    assert.deepEqual(timers.activeTimers().map((timer) => timer.ms), [DEFAULT_RELEASE_MS]);
     assert.deepEqual(launcher.awaitedRunIds(), []);
     assert.equal(pi.totalListenerCount(), 1);
   });
 
-  test("leaves no timer, completion entry or extra listener after a timeout without a stop reply", async () => {
+  test("leaves no timer but the reservation release, completion entry or extra listener after a timeout without a stop reply", async () => {
     const { pi, launcher, timers, pending } = limited();
     await settle();
     timers.fire(limitTimer(timers));
     await settle();
-    timers.fire(timers.activeTimers()[0]);
+    timers.fire(stopTimer(timers));
     await pending;
-    assert.deepEqual(timers.activeTimers(), []);
+    assert.deepEqual(timers.activeTimers().map((timer) => timer.ms), [DEFAULT_RELEASE_MS]);
     assert.deepEqual(launcher.awaitedRunIds(), []);
     assert.equal(pi.totalListenerCount(), 1);
   });
@@ -763,5 +766,252 @@ describe("launch time limit", () => {
     pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
     await pending;
     assert.equal(countTimeouts(), before);
+  });
+});
+
+describe("launch idle-wake reservation", () => {
+  const RESERVATIONS_KEY = Symbol.for("pi.idle-wake.v1");
+  const DEFAULT_RELEASE_MS = 2000;
+  const LIMIT_MS = 777;
+  const reservationOf = (ctx) => globalThis[RESERVATIONS_KEY]?.get(ctx.sessionManager);
+  const sentAtOf = (ctx) => reservationOf(ctx)?.sentAt;
+  const childOf = (parentWorkflowRunId, runId = "child-1") => ({
+    runId,
+    parentWorkflowRunId,
+    success: true,
+    state: "complete",
+  });
+  const releaseTimer = (timers, ms = DEFAULT_RELEASE_MS) => timers.timers.find((timer) => timer.ms === ms);
+
+  function reserving({ stage = STAGE, options } = {}) {
+    const timers = createTimerSpy();
+    const run = launching({ stage, options: { timers, ...options } });
+    return { ...run, timers };
+  }
+
+  async function withSharedReservations(shared, body) {
+    const hadShared = Object.hasOwn(globalThis, RESERVATIONS_KEY);
+    const original = globalThis[RESERVATIONS_KEY];
+    if (shared === undefined) delete globalThis[RESERVATIONS_KEY];
+    else globalThis[RESERVATIONS_KEY] = shared;
+    try {
+      await body();
+    } finally {
+      if (hadShared) globalThis[RESERVATIONS_KEY] = original;
+      else delete globalThis[RESERVATIONS_KEY];
+    }
+  }
+
+  test("takes the reservation of the session when a child of its run completes", async () => {
+    const { pi, ctx, runId, pending } = reserving();
+    await settle();
+    const before = Date.now();
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    const after = Date.now();
+    const reservation = reservationOf(ctx);
+    assert.equal(reservation.sessionId, ctx.sessionManager.getSessionId());
+    assert.equal(typeof reservation.sentAt, "number");
+    assert.ok(reservation.sentAt >= before && reservation.sentAt <= after);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("takes no reservation before a child completes, nor when its own run completes", async () => {
+    const { pi, ctx, runId, pending } = reserving();
+    await settle();
+    assert.equal(sentAtOf(ctx), undefined);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "ok" }));
+    await pending;
+    assert.equal(sentAtOf(ctx), undefined);
+  });
+
+  test("takes no reservation when the child of another run completes", async () => {
+    const { pi, ctx, runId, timers, pending } = reserving();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, childOf("another-run"));
+    pi.events.emit(COMPLETE_CHANNEL, { runId: "background-1", success: true, state: "complete" });
+    pi.events.emit(COMPLETE_CHANNEL, childOf(undefined, "child-2"));
+    assert.equal(sentAtOf(ctx), undefined);
+    assert.equal(releaseTimer(timers), undefined);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("takes the reservation for a child of its run after the command ended", async () => {
+    const { pi, ctx, runId, pending } = reserving();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, { verdict: "ok" }));
+    await pending;
+    assert.equal(sentAtOf(ctx), undefined);
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    assert.equal(typeof sentAtOf(ctx), "number");
+  });
+
+  test("takes the reservation for a child of its run after a timeout", async () => {
+    const { pi, ctx, runId, timers, pending } = reserving({ stage: { ...STAGE, timeLimitMs: LIMIT_MS } });
+    pi.answer("stop", () => ({ success: true, data: {} }));
+    await settle();
+    timers.fire(timers.timers.find((timer) => timer.ms === LIMIT_MS));
+    await pending;
+    timers.fire(releaseTimer(timers));
+    assert.equal(sentAtOf(ctx), undefined);
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    assert.equal(typeof sentAtOf(ctx), "number");
+  });
+
+  test("takes the reservation just before it sends stop", async () => {
+    const { pi, ctx, timers, pending } = reserving({ stage: { ...STAGE, timeLimitMs: LIMIT_MS } });
+    let sentAtWhenStopWasSent;
+    pi.answer("stop", () => {
+      sentAtWhenStopWasSent = sentAtOf(ctx);
+      return { success: true, data: {} };
+    });
+    await settle();
+    assert.equal(sentAtOf(ctx), undefined);
+    timers.fire(timers.timers.find((timer) => timer.ms === LIMIT_MS));
+    await pending;
+    assert.equal(typeof sentAtWhenStopWasSent, "number");
+    assert.equal(reservationOf(ctx).sessionId, ctx.sessionManager.getSessionId());
+  });
+
+  test("arms an unreferenced timer of releaseMs that clears its reservation", async () => {
+    const { pi, ctx, runId, timers, pending } = reserving({ options: { releaseMs: 4321 } });
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    const timer = releaseTimer(timers, 4321);
+    assert.notEqual(timer, undefined);
+    assert.equal(timer.unrefCalled, true);
+    assert.equal(typeof sentAtOf(ctx), "number");
+    timers.fire(timer);
+    assert.equal(sentAtOf(ctx), undefined);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("keeps a reservation that changed before its release timer fires", async () => {
+    const { pi, ctx, runId, timers, pending } = reserving();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    reservationOf(ctx).sentAt = 42;
+    timers.fire(releaseTimer(timers));
+    assert.equal(sentAtOf(ctx), 42);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("clears its reservation after releaseMs with the global timers", async () => {
+    const { pi, ctx, runId, pending } = launching({ options: { releaseMs: 20 } });
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    assert.equal(typeof sentAtOf(ctx), "number");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(sentAtOf(ctx), undefined);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("registers one agent_start handler at load, which releases its reservation at once", async () => {
+    const { pi, ctx, runId, pending } = reserving();
+    assert.equal(pi.handlers.get("agent_start").length, 1);
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    assert.equal(typeof sentAtOf(ctx), "number");
+    pi.handlers.get("agent_start")[0]();
+    assert.equal(sentAtOf(ctx), undefined);
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("lets a run start before any reservation without error", () => {
+    const pi = createFakePi();
+    createLauncher(pi);
+    assert.doesNotThrow(() => pi.handlers.get("agent_start")[0]());
+  });
+
+  test("keeps the reservation that another extension holds for the same session", async () => {
+    const { pi, ctx, runId, pending } = reserving();
+    const shared = { sessionId: ctx.sessionManager.getSessionId(), owner: "another extension" };
+    await withSharedReservations(new WeakMap(), async () => {
+      globalThis[RESERVATIONS_KEY].set(ctx.sessionManager, shared);
+      await settle();
+      pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+      assert.equal(reservationOf(ctx), shared);
+      assert.equal(shared.owner, "another extension");
+      assert.equal(typeof shared.sentAt, "number");
+    });
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("replaces a reservation that belongs to another session id", async () => {
+    const { pi, ctx, runId, pending } = reserving();
+    const stale = { sessionId: "an earlier session", sentAt: 1 };
+    await withSharedReservations(new WeakMap([[ctx.sessionManager, stale]]), async () => {
+      await settle();
+      pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+      assert.notEqual(reservationOf(ctx), stale);
+      assert.equal(reservationOf(ctx).sessionId, ctx.sessionManager.getSessionId());
+      assert.equal(typeof sentAtOf(ctx), "number");
+      assert.equal(stale.sentAt, 1);
+    });
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+  });
+
+  test("creates the shared reservation map when no extension has made it", async () => {
+    await withSharedReservations(undefined, async () => {
+      const { pi, ctx, runId, pending } = reserving();
+      await settle();
+      pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+      assert.ok(globalThis[RESERVATIONS_KEY] instanceof WeakMap);
+      assert.equal(typeof sentAtOf(ctx), "number");
+      pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+      await pending;
+    });
+  });
+
+  test("uses the shared reservation map that another extension made", async () => {
+    const shared = new WeakMap();
+    await withSharedReservations(shared, async () => {
+      const { pi, ctx, runId, pending } = reserving();
+      await settle();
+      pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+      assert.equal(globalThis[RESERVATIONS_KEY], shared);
+      assert.equal(typeof shared.get(ctx.sessionManager).sentAt, "number");
+      pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+      await pending;
+    });
+  });
+
+  test("reserves for the session manager of the latest launch only", async () => {
+    const pi = createFakePi();
+    const runIds = ["run-1", "run-2"];
+    pi.answer("ping", () => ({ success: true, data: {} }));
+    pi.answer("spawn", () => ({ success: true, data: { details: { runId: runIds.shift() } } }));
+    const launcher = createLauncher(pi);
+    const first = fakeContext();
+    const second = fakeContext();
+    const firstPending = launcher.launch(STAGE, first);
+    await settle();
+    const secondPending = launcher.launch(STAGE, second);
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, childOf("run-1"));
+    assert.equal(sentAtOf(first), undefined);
+    assert.equal(typeof sentAtOf(second), "number");
+    pi.events.emit(COMPLETE_CHANNEL, completed("run-1", {}));
+    pi.events.emit(COMPLETE_CHANNEL, completed("run-2", {}));
+    await Promise.all([firstPending, secondPending]);
+  });
+
+  test("leaves no timer but the release timer, and no extra listener, after a child and its run completed", async () => {
+    const { pi, ctx, runId, launcher, timers, pending } = reserving();
+    await settle();
+    pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
+    pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
+    await pending;
+    assert.deepEqual(timers.activeTimers().map((timer) => timer.ms), [DEFAULT_RELEASE_MS]);
+    assert.deepEqual(launcher.awaitedRunIds(), []);
+    assert.equal(pi.totalListenerCount(), 1);
+    assert.equal(typeof sentAtOf(ctx), "number");
   });
 });
