@@ -612,3 +612,181 @@ describe("manifest outputs mapping", () => {
     assertEveryLensNotReady(withEvidence({ documentation: {} }));
   });
 });
+
+describe("manifest lens readiness", () => {
+  const SKIPPED = { ready: false, reason: "the manifest skips this lens" };
+  const PREPARED_FIRST = ["screenshots", "transcripts"];
+
+  function lensStatesFor(evidence, lenses) {
+    return withEvidence(evidence, { ...NO_LENS_READS, ...lenses }).lenses;
+  }
+
+  test("gives one state per lens in the order of the lenses", () => {
+    const output = validate(WELL_FORMED);
+    assert.deepEqual(Object.keys(output.lenses), LENSES);
+  });
+
+  test("makes a lens with an empty list not ready and says that the manifest skips it", () => {
+    const states = lensStatesFor({ documentation: { paths: ["a/"] } }, {});
+    for (const lens of LENSES) assert.deepEqual(states[lens], SKIPPED);
+  });
+
+  test("leaves a skipped lens as a state and not as an error", () => {
+    const output = withEvidence({ documentation: { paths: ["a/"] } }, NO_LENS_READS);
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  for (const kind of PREPARED_FIRST) {
+    const prepared = `${kind} must be prepared first`;
+
+    test(`makes a lens that reads ${kind} without prepared not ready and names the kind`, () => {
+      const states = lensStatesFor({ [kind]: { paths: ["raw/"] } }, { domain: [kind] });
+      assert.deepEqual(states.domain, { ready: false, reason: prepared });
+    });
+
+    test(`makes a lens that reads ${kind} with an empty prepared not ready`, () => {
+      const evidence = { [kind]: { paths: ["raw/"], prepared: [] } };
+      const states = lensStatesFor(evidence, { domain: [kind] });
+      assert.deepEqual(states.domain, { ready: false, reason: prepared });
+    });
+
+    test(`makes a lens that reads ${kind} with prepared ready`, () => {
+      const evidence = { [kind]: { paths: ["raw/"], prepared: ["ready/"] } };
+      const states = lensStatesFor(evidence, { domain: [kind] });
+      assert.deepEqual(states.domain, { ready: true, reason: `reads ${kind}` });
+    });
+
+    test(`makes a lens that reads ${kind} with only prepared ready`, () => {
+      const states = lensStatesFor({ [kind]: { prepared: ["ready/"] } }, { domain: [kind] });
+      assert.deepEqual(states.domain, { ready: true, reason: `reads ${kind}` });
+    });
+  }
+
+  test("names both kinds when a lens reads screenshots and transcripts without prepared", () => {
+    const evidence = { screenshots: { paths: ["s/"] }, transcripts: { paths: ["t/"] } };
+    const states = lensStatesFor(evidence, { domain: ["transcripts", "screenshots"] });
+    assert.deepEqual(states.domain, {
+      ready: false,
+      reason: "transcripts and screenshots must be prepared first",
+    });
+  });
+
+  test("names only the kind without prepared when the lens also reads a prepared kind", () => {
+    const evidence = {
+      screenshots: { paths: ["s/"], prepared: ["p/"] },
+      transcripts: { paths: ["t/"] },
+      documentation: { paths: ["d/"] },
+    };
+    const states = lensStatesFor(evidence, {
+      domain: ["screenshots", "documentation", "transcripts"],
+    });
+    assert.deepEqual(states.domain, { ready: false, reason: "transcripts must be prepared first" });
+  });
+
+  test("names a kind once when a lens lists it twice", () => {
+    const evidence = { transcripts: { paths: ["t/"] }, documentation: { paths: ["d/"] } };
+    const states = lensStatesFor(evidence, {
+      domain: ["transcripts", "transcripts"],
+      interaction: ["documentation", "documentation"],
+    });
+    assert.equal(states.domain.reason, "transcripts must be prepared first");
+    assert.deepEqual(states.interaction, { ready: true, reason: "reads documentation" });
+  });
+
+  for (const kind of ["documentation", "application-source", "database-source"]) {
+    test(`makes a lens that reads ${kind} ready with paths only`, () => {
+      const states = lensStatesFor({ [kind]: { paths: ["a/"] } }, { domain: [kind] });
+      assert.deepEqual(states.domain, { ready: true, reason: `reads ${kind}` });
+    });
+  }
+
+  test("lists every kind that a ready lens reads", () => {
+    const evidence = { documentation: { paths: ["d/"] }, transcripts: { prepared: ["t/"] } };
+    const states = lensStatesFor(evidence, { domain: ["documentation", "transcripts"] });
+    assert.deepEqual(states.domain, { ready: true, reason: "reads documentation, transcripts" });
+  });
+
+  test("judges each lens on its own list", () => {
+    const evidence = { transcripts: { paths: ["t/"] }, documentation: { paths: ["d/"] } };
+    const states = lensStatesFor(evidence, {
+      domain: ["transcripts"],
+      interaction: ["documentation"],
+      application: [],
+    });
+    assert.equal(states.domain.ready, false);
+    assert.equal(states.interaction.ready, true);
+    assert.deepEqual(states.application, SKIPPED);
+    assert.deepEqual(states.database, SKIPPED);
+  });
+
+  test("leaves a lens that is not ready as a state and not as an error", () => {
+    const evidence = { transcripts: { paths: ["t/"] } };
+    const output = withEvidence(evidence, { ...NO_LENS_READS, domain: ["transcripts"] });
+    assert.equal(output.lenses.domain.ready, false);
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+});
+
+describe("manifest unread kind warning", () => {
+  const UNREAD = "no lens reads this kind";
+  const TWO_KINDS = { documentation: { paths: ["d/"] }, transcripts: { prepared: ["t/"] } };
+
+  test("warns under the kind when no lens reads it", () => {
+    const output = withEvidence(TWO_KINDS, { ...NO_LENS_READS, domain: ["documentation"] });
+    assert.deepEqual(output.warnings, [{ field: "evidence.transcripts", message: UNREAD }]);
+  });
+
+  test("keeps the manifest valid when it warns", () => {
+    const output = withEvidence(TWO_KINDS, { ...NO_LENS_READS, domain: ["documentation"] });
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("warns once for each unread kind in the order of evidence", () => {
+    const evidence = {
+      transcripts: { prepared: ["t/"] },
+      documentation: { paths: ["d/"] },
+      "database-source": { paths: ["db/"] },
+      screenshots: { prepared: ["s/"] },
+    };
+    const output = withEvidence(evidence, { ...NO_LENS_READS, interaction: ["documentation"] });
+    assert.deepEqual(output.warnings, [
+      { field: "evidence.transcripts", message: UNREAD },
+      { field: "evidence.database-source", message: UNREAD },
+      { field: "evidence.screenshots", message: UNREAD },
+    ]);
+  });
+
+  test("warns about nothing when every kind is read by some lens", () => {
+    const output = withEvidence(TWO_KINDS, {
+      ...NO_LENS_READS,
+      domain: ["documentation"],
+      database: ["transcripts"],
+    });
+    assert.deepEqual(output.warnings, []);
+  });
+
+  test("counts a kind as read when only a lens that is not ready reads it", () => {
+    const evidence = { transcripts: { paths: ["t/"] } };
+    const output = withEvidence(evidence, { ...NO_LENS_READS, domain: ["transcripts"] });
+    assert.equal(output.lenses.domain.ready, false);
+    assert.deepEqual(output.warnings, []);
+  });
+
+  test("warns about every kind when every lens has an empty list", () => {
+    const output = withEvidence(TWO_KINDS, NO_LENS_READS);
+    assert.deepEqual(
+      output.warnings.map((warning) => warning.field),
+      ["evidence.documentation", "evidence.transcripts"],
+    );
+  });
+
+  test("gives no warning for a manifest with errors", () => {
+    const text = manifestText({ evidence: TWO_KINDS, lenses: NO_LENS_READS });
+    const output = validate(`${text}extra: 1\n`);
+    assert.equal(output.valid, false);
+    assert.deepEqual(output.warnings, []);
+  });
+});
