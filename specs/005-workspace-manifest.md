@@ -110,9 +110,13 @@ outputs:
 
   Both are lists of files, directories or globs. A kind needs at least one of the two. A
   directory means every file below it. A glob supports only `*` (any characters except `/`), `?`
-  and `**` (any number of directories). Neither a directory nor a glob selects a file inside a
-  directory whose name starts with `.`, unless the entry names that directory. Only files count
-  as matches.
+  (one character except `/`) and `**` (zero or more directories). A glob that ends in `/**`
+  selects every file below that directory; otherwise a glob selects only the files it matches.
+  Neither a directory nor a glob selects a file inside a
+  directory whose name starts with `.`, unless the entry names that directory. The same holds for a
+  file whose name starts with `.`, unless the entry names that file. A path leaves the
+  workspace when it resolves outside the workspace root after symbolic links are followed.
+  Only files count as matches.
 - `lenses` is required and has exactly the keys `domain`, `interaction`, `application` and
   `database`. Each lists the evidence kinds that the lens reads. An empty list means the stage
   skips that lens and records why.
@@ -148,25 +152,31 @@ The defaults that `/skill:reveng-init` proposes:
   - a `paths` or `prepared` entry that matches no file;
   - a `standards` file that does not exist;
   - a lens that names a kind that `evidence` does not define;
-  - an `outputs` path where a file that reveng writes would be selected by an evidence entry
-    (for example `docs/**` with `docs/reveng/`), judged from the paths alone, whether or not
-    the output exists yet, or a `prd` value that does not end in `.md`.
+  - an evidence entry that could select a file of any name below `analyses` or
+    `features`, or the `prd` file (for example `docs/**` or `docs/**/*.html` with
+    `docs/reveng/`), judged from the paths alone, whether or not the output exists yet,
+    or a `prd` value that does not end in `.md`.
 - A lens is not ready when it reads `screenshots` or `transcripts` and that kind has no
   `prepared` entry. The reason names the kind and says that it must be prepared first. A lens
   with an empty list is not ready, and the reason says that the manifest skips it. Neither case
   is an error.
 - An evidence kind that no lens reads is a warning.
-- A `screenshots` or `transcripts` kind whose `paths` match more files than its `prepared`
-  entries is a warning that gives both counts.
+- A `screenshots` or `transcripts` kind whose `paths` entries match more files than its
+  `prepared` entries match is a warning that gives both counts.
 - The validator reads only the manifest and file names. It never reads the content of an
   evidence file.
 
 ### 3.3 Extension and launcher
 
-- `package.json` declares `"extensions": ["./extensions"]` under `pi`. The extension loads
+- `package.json` declares `"extensions": ["./extensions/index.js"]` under `pi`. Every other
+  module in `extensions/` is imported by that file. The extension loads
   without a build step.
 - The extension finds its own package root, `workflows/` and `scripts/` from its own location.
   It passes absolute paths to every workflow.
+- The extension imports no package from `dependencies` when it loads. It registers every
+  command even when no package in `dependencies` resolves.
+- Before `ping`, the launcher compares pi's working directory with its Git root. Below the root,
+  it reports the `workspace` check and starts nothing.
 - The launcher, shared by every stage command:
   - starts a workflow through the pi-subagents RPC (`spawn` on `subagents:rpc:v1:request`,
     ADR 0006). The request names the workflow by absolute path, with `cwd` set to the
@@ -183,15 +193,21 @@ The defaults that `/skill:reveng-init` proposes:
   - leaves no timer behind, and no listener except one `before_agent_start` guard that the
     extension registers once at load, so a print-mode run exits as soon as the command ends;
   - keeps its run id after the command ends, until the completion notice for that run
-    arrives, and cancels the model turn that the notice would start (`before_agent_start`,
-    ADR 0006). It never cancels a turn that anything else starts.
+    arrives, and stops every model turn that a pi-subagents notice about its run or the
+    run's children would start: `subagent-notify` (matched by `details.runs[].runId`),
+    `subagent-incremental-child-notify` (matched by its `Workflow run: <id>` line) and
+    `subagent_control_notice`, without leaving pi-subagents in its user-stop hold. After the command, a completion of any other
+    background run still starts a model turn.
+- No pi-subagents notice about the command's run reaches the model in a later turn.
 - If pi-subagents does not answer a `ping` within 5 seconds, the command reports
   `{ "verdict": "blocked", "checks": [ { "name": "pi-subagents", "status": "fail", "detail": "pi-subagents is not installed" } ] }`
   and starts nothing.
 - A command reports its result in two ways. In the TUI and RPC modes, it adds the result to the
   session as a custom entry, which pi keeps out of the model's context and RPC mode reports as an
-  `entry_appended` event. In print mode, with or without `--mode json`, it prints the result as
-  one line of JSON, which pi writes to stderr; stdout stays empty in text mode and holds only the
+  `entry_appended` event. The extension registers an entry renderer for that entry type, so the
+  TUI shows the verdict and every check. In print mode, with or without `--mode json`, it writes
+  the result as one line of JSON to stderr, with both a Node-run and a Bun-compiled pi (a
+  Bun-compiled pi sends `console.log` output to stdout); stdout stays empty in text mode and holds only the
   event stream in JSON mode.
 - A command asks no question. It reads everything it needs from its arguments and the manifest.
 
@@ -200,7 +216,8 @@ The defaults that `/skill:reveng-init` proposes:
 - The extension registers the `reveng-doctor` command. `skills/reveng-doctor/` is deleted.
 - The command runs `workflows/reveng-doctor.js` through the launcher, with a time limit of
   2 minutes. The workflow, its `args`, `reveng-step` and the checks of spec 004, section 3.3,
-  stay as they are, plus one check.
+  stay as they are, plus two checks, except that the workflow's first comment names the
+  `/reveng-doctor` command.
 - The new checks are `dependencies` and `manifest`. `dependencies` is `ok` when every package in
   `dependencies` resolves from the package root, and `fail` with detail
   `run npm ci in <package root>` otherwise; the doctor still reports every other check, and
@@ -226,7 +243,8 @@ The defaults that `/skill:reveng-init` proposes:
      where one exists, the default `lenses` and `outputs`, and any files whose names look like
      house standards. It makes no assumption about the stack or about documentation; it
      proposes only what it finds.
-  4. Writes the proposal to `reveng.proposed.yaml`, and runs the validator on it.
+  4. Checks that the validator runs, then writes the proposal to `reveng.proposed.yaml` and
+     runs the validator on it.
   5. Shows the user the proposal, any validator errors and warnings and, when `reveng.yaml`
      exists, what changes. It asks the user to confirm or correct the mapping, and to state the
      focus, the standards and the outputs.
@@ -255,8 +273,11 @@ The defaults that `/skill:reveng-init` proposes:
 - `test/package.test.mjs` fails, and names the cause, when:
   - an extension command names a workflow that does not exist;
   - the extension registers a command whose name lacks the `reveng-` prefix;
-  - a script imports a package that is not in `dependencies`.
-- `scripts/manifest.mjs` is tested for every error, warning and lens state in section 3.2.
+  - a script imports a package that is not in `dependencies`;
+  - the extension registers no entry renderer for its result entry type;
+  - the extension imports a package from `dependencies` at load time.
+- `scripts/manifest.mjs` is tested for every error, warning and lens state in section 3.2, and
+  for `dir/**` selecting every file below `dir/`.
   Every test builds its workspace in a temporary directory.
 - `scripts/doctor.mjs` is tested for each `manifest` status in section 3.4.
 - The launcher is tested without pi, with a stand-in for pi's command registry and event bus:
@@ -269,7 +290,11 @@ The defaults that `/skill:reveng-init` proposes:
   - no timer or listener stays active after the command ends, except the load-time
     `before_agent_start` guard;
   - only the completion turn of its own run is cancelled;
-  - a missing `ping` reply reports that pi-subagents is not installed.
+  - each of the three notice types for its own run starts no model turn;
+  - a notice about its own run is dropped from the model's context;
+  - a missing `ping` reply reports that pi-subagents is not installed;
+  - a working directory below the Git root reports `blocked` with detail
+    `start pi at <Git root>` and sends no `spawn`.
 
 ## 4. Documentation
 
@@ -301,6 +326,7 @@ The defaults that `/skill:reveng-init` proposes:
      - The run exits 0 within 60 seconds.
      - Stderr holds one JSON line with a verdict. `manifest` is `warn` with
        `no reveng.yaml; run /skill:reveng-init`.
+     - Stdout holds only JSON events.
      - The event stream holds no assistant message.
   2. Init in print mode (calls the model):
 
@@ -318,7 +344,9 @@ The defaults that `/skill:reveng-init` proposes:
      `manifest` is `ok`.
   4. Doctor in RPC mode, no model: send `{"type":"prompt","message":"/reveng-doctor"}` to
      `pi --mode rpc --approve`. The event stream holds one `entry_appended` event with the result. If an assistant message
-     appears, its stop reason is `aborted` and it used 0 tokens.
+     appears, its stop reason is `aborted` and it used 0 tokens. A background `subagent` run
+     that ends after `/reveng-doctor` still starts a model turn. A second prompt after the
+     command sends no text from the run's notices to the provider.
 - Manual run on the meta repo (`main`): run `/skill:reveng-init` in the TUI, confirm the mapping,
   then run `/reveng-doctor`. `manifest` is `ok` or `warn` only.
 
@@ -327,6 +355,7 @@ The defaults that `/skill:reveng-init` proposes:
 - **The wake guard depends on an undocumented detail.** It matches the completion notice by
   `details.runs[].runId`. If pi-subagents changes the notice, the guard stops matching and an
   interactive session spends one model turn per stage. Smoke run 4 and `testedWith` catch it.
+  The child notice is matched by its text, which can change with any pi-subagents release.
 - **Init quality depends on the model.** The proposal can map a folder to the wrong kind. The
   user confirms every mapping, and the validator checks the structure, not the meaning.
 - **Globs are checked when the validator runs.** Evidence added later is picked up; evidence
