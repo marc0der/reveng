@@ -384,6 +384,33 @@ function checkUnreadKinds(manifest) {
     .map((kind) => problem(`evidence.${kind}`, "no lens reads this kind"));
 }
 
+function distinctFileCount(workspace, entries) {
+  const files = entries.flatMap((entry) => selectFiles(workspace, entry));
+  return new Set(files.map((file) => realPathOfNearestAncestor(file))).size;
+}
+
+function fileCountText(count) {
+  return `${count} ${count === 1 ? "file" : "files"}`;
+}
+
+function checkUnpreparedCounts(manifest, workspace) {
+  return Object.keys(manifest.evidence)
+    .filter((kind) => KINDS_READ_ONLY_PREPARED.includes(kind))
+    .flatMap((kind) => {
+      const { paths = [], prepared = [] } = manifest.evidence[kind];
+      const rawCount = distinctFileCount(workspace, paths);
+      const preparedCount = distinctFileCount(workspace, prepared);
+      if (rawCount <= preparedCount) return [];
+      const selected = `paths select ${fileCountText(rawCount)}`;
+      const message = `${selected} but prepared selects ${fileCountText(preparedCount)}`;
+      return [problem(`evidence.${kind}`, message)];
+    });
+}
+
+function checkWarnings(manifest, workspace) {
+  return [...checkUnreadKinds(manifest), ...checkUnpreparedCounts(manifest, workspace)];
+}
+
 const request = JSON.parse(readFileSync(0, "utf8"));
 const manifestPath = request.manifest ?? DEFAULT_MANIFEST;
 const { manifest, errors: readErrors } = readManifest(
@@ -391,7 +418,7 @@ const { manifest, errors: readErrors } = readManifest(
   manifestPath,
 );
 const errors = manifest === undefined ? readErrors : checkManifest(manifest, request.workspace);
-const warnings = errors.length === 0 ? checkUnreadKinds(manifest) : [];
+const warnings = errors.length === 0 ? checkWarnings(manifest, request.workspace) : [];
 console.log(
   JSON.stringify({
     valid: errors.length === 0,
