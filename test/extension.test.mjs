@@ -111,14 +111,14 @@ describe("reveng-doctor command", () => {
     assert.ok(isAbsolute(spawns[0].params.workflow));
   });
 
-  test("reports nothing until the run completes, then reports its result as an entry", async () => {
+  test("reports nothing until the run completes, then reports its result and run id as an entry", async () => {
     const pi = loaded();
     const run = pi.commands.get("reveng-doctor").handler("", fakeContext({ hasUI: true }));
     await settle();
     assert.deepEqual(pi.entries, []);
     pi.events.emit(COMPLETE_CHANNEL, completed(VERDICT));
     await run;
-    assert.deepEqual(pi.entries, [{ type: RESULT_ENTRY_TYPE, data: VERDICT }]);
+    assert.deepEqual(pi.entries, [{ type: RESULT_ENTRY_TYPE, data: { ...VERDICT, runId: "run-doctor" } }]);
   });
 
   test("reports a refused spawn as a blocked spawn check", async () => {

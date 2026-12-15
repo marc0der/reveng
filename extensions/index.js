@@ -9,7 +9,8 @@ export default function reveng(pi) {
     pi.registerCommand(stage.command, {
       description: stage.description,
       handler: async (_args, ctx) => {
-        reportResult(pi, ctx, await launch(stage, ctx));
+        const { result, runId } = await launch(stage, ctx);
+        reportResult(pi, ctx, result, runId);
       },
     });
   }

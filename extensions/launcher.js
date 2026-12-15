@@ -153,10 +153,10 @@ export function createLauncher(pi, options = {}) {
     latestSessionManager = ctx.sessionManager;
     const gitRoot = findGitRoot(ctx.cwd);
     if (gitRoot !== undefined && gitRoot !== realpathSync(ctx.cwd)) {
-      return blocked("workspace", `start pi at ${gitRoot}`);
+      return { result: blocked("workspace", `start pi at ${gitRoot}`) };
     }
     if ((await rpc("ping", undefined, resolved.pingTimeoutMs)) === undefined) {
-      return blocked("pi-subagents", "pi-subagents is not installed");
+      return { result: blocked("pi-subagents", "pi-subagents is not installed") };
     }
     const reply = await rpc(
       "spawn",
@@ -169,7 +169,7 @@ export function createLauncher(pi, options = {}) {
       SPAWN_TIMEOUT_MS,
     );
     const runId = runIdOf(reply);
-    if (runId === undefined) return blocked("spawn", describeSpawnFailure(reply));
+    if (runId === undefined) return { result: blocked("spawn", describeSpawnFailure(reply)) };
     ownRunIds.add(runId);
     const completion = new Promise((resolveCompletion) => awaitedCompletions.set(runId, resolveCompletion));
     let limitTimer;
@@ -178,10 +178,10 @@ export function createLauncher(pi, options = {}) {
     });
     try {
       const outcome = await Promise.race([completion, limitReached]);
-      if (outcome !== LIMIT_REACHED) return resultOf(outcome);
+      if (outcome !== LIMIT_REACHED) return { result: resultOf(outcome), runId };
       reserve();
       const stopReply = await rpc("stop", { runId }, resolved.stopTimeoutMs);
-      return blocked("timeout", describeTimeout(stage.timeLimitMs, stopReply));
+      return { result: blocked("timeout", describeTimeout(stage.timeLimitMs, stopReply)), runId };
     } finally {
       resolved.timers.clearTimeout(limitTimer);
       awaitedCompletions.delete(runId);
