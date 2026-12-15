@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -138,14 +139,89 @@ function checkDependencies(request) {
   }
 }
 
+const MANIFEST_FILE = "reveng.yaml";
+const MAXIMUM_REPORTED_ERRORS = 3;
+
+function isValidatorReport(value) {
+  return (
+    Array.isArray(value?.errors) &&
+    Array.isArray(value.warnings) &&
+    typeof value.lenses === "object" &&
+    value.lenses !== null
+  );
+}
+
+function runValidator(request) {
+  const result = spawnSync(process.execPath, [join(request.scripts, "manifest.mjs")], {
+    input: JSON.stringify({ workspace: request.workspace }),
+    encoding: "utf8",
+  });
+  if (result.error !== undefined) {
+    return { failure: result.error.message };
+  }
+  const stderr = result.stderr.trim();
+  if (result.status !== 0) {
+    const exit = result.signal ?? `status ${result.status}`;
+    return { failure: stderr || `manifest.mjs exited with ${exit}` };
+  }
+  let report;
+  try {
+    report = JSON.parse(result.stdout);
+  } catch {}
+  if (isValidatorReport(report)) {
+    return { report };
+  }
+  return { failure: stderr || "manifest.mjs printed no JSON" };
+}
+
+const describeFinding = ({ field, message }) => `${field}: ${message}`;
+
+function checkManifest(request, dependencies) {
+  const named = (status, detail) => ({ name: "manifest", status, detail });
+  if (dependencies.status === "fail") {
+    return named("fail", dependencies.detail);
+  }
+  try {
+    const hasManifest =
+      typeof request.workspace === "string" && existsSync(join(request.workspace, MANIFEST_FILE));
+    if (!hasManifest) {
+      return named("warn", `no ${MANIFEST_FILE}; run /skill:reveng-init`);
+    }
+    const { report, failure } = runValidator(request);
+    if (failure !== undefined) {
+      return named("fail", failure);
+    }
+    if (report.errors.length > 0) {
+      return named(
+        "fail",
+        report.errors.slice(0, MAXIMUM_REPORTED_ERRORS).map(describeFinding).join("; "),
+      );
+    }
+    const unreadyLenses = Object.entries(report.lenses)
+      .filter(([, state]) => !state.ready)
+      .map(([lens, state]) => `${lens} (${state.reason})`);
+    if (unreadyLenses.length > 0) {
+      return named("warn", `not ready: ${unreadyLenses.join("; ")}`);
+    }
+    if (report.warnings.length > 0) {
+      return named("warn", describeFinding(report.warnings[0]));
+    }
+    return named("ok", `${MANIFEST_FILE} is valid`);
+  } catch (error) {
+    return named("fail", error.message);
+  }
+}
+
 const request = JSON.parse(readFileSync(0, "utf8"));
+const dependencies = checkDependencies(request);
 const checks = [
   checkPackage(request),
   checkPiSubagents(request),
   checkNode(),
   checkScripts(request),
   checkWorkspace(request),
-  checkDependencies(request),
+  dependencies,
+  checkManifest(request, dependencies),
 ];
 const verdict = checks.some((check) => check.status === "fail") ? "blocked" : "ok";
 console.log(JSON.stringify({ verdict, checks }));
