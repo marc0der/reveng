@@ -33,7 +33,9 @@ evidence. This spec adds:
 - `/reveng-doctor` as the first command, in place of the doctor skill.
 
 The decisions behind it are in `docs/adr/0006-stage-triggers-are-extension-commands.md`, which
-replaces the launch step of `0002-skills-trigger-file-workflows.md`.
+replaces the launch step of `0002-skills-trigger-file-workflows.md`, and in
+`docs/adr/0007-stage-wakes-use-the-idle-wake-reservation.md`, which replaces the way ADR 0006
+cancels the completion wake.
 
 ## 1. Problem
 
@@ -180,7 +182,7 @@ The defaults that `/skill:reveng-init` proposes:
 - The launcher, shared by every stage command:
   - starts a workflow through the pi-subagents RPC (`spawn` on `subagents:rpc:v1:request`,
     ADR 0006). The request names the workflow by absolute path, with `cwd` set to the
-    workspace root and the stage's `args`;
+    workspace root, the stage's `args` and `control: { enabled: false }`;
   - if the `spawn` reply is a refusal, reports at once a `blocked` verdict with a `spawn` check
     whose detail is the refusal's code and message, and waits for nothing;
   - if the run ends with a status other than `completed`, reports a `blocked` verdict with a
@@ -190,15 +192,23 @@ The defaults that `/skill:reveng-init` proposes:
   - gives up after a time limit that each command sets: it sends `stop` for its run, waits up
     to 10 seconds for the reply, and reports a `blocked` verdict with a `timeout` check whose
     detail says whether the stop was acknowledged;
-  - leaves no timer behind, and no listener except one `before_agent_start` guard that the
-    extension registers once at load, so a print-mode run exits as soon as the command ends;
+  - leaves no timer behind except a reservation release of at most 2 seconds, and no listener
+    except the handlers that the extension registers once at load, so a print-mode run exits
+    within 2 seconds of the end of the command;
   - keeps its run id after the command ends, until the completion notice for that run
-    arrives, and stops every model turn that a pi-subagents notice about its run or the
-    run's children would start: `subagent-notify` (matched by `details.runs[].runId`),
-    `subagent-incremental-child-notify` (matched by its `Workflow run: <id>` line) and
-    `subagent_control_notice`, without leaving pi-subagents in its user-stop hold. After the command, a completion of any other
-    background run still starts a model turn.
-- No pi-subagents notice about the command's run reaches the model in a later turn.
+    arrives. It takes pi-subagents' idle-wake reservation when a child of its run completes
+    and just before it sends `stop` for its run, and releases it 2 seconds later or when a run
+    starts (ADR 0007). A notice about its run or the run's children (`subagent-notify` matched
+    by `details.runs[].runId`, `subagent-incremental-child-notify` matched by its
+    `Workflow run: <id>` line) then starts no model turn and leaves pi-subagents out of its
+    user-stop hold. After the command, a completion of any other background run still starts
+    a model turn, except inside the collision window of ADR 0007;
+  - cancels, as a fallback, any model turn that a notice about its own run still starts. It
+    never cancels a turn that anything else starts, nor a grouped notice that also reports
+    another run.
+- No pi-subagents notice about the command's run reaches the model in a later turn: a `context`
+  handler drops each notice whose runs are all the launcher's own. A grouped notice that also
+  reports another run stays.
 - If pi-subagents does not answer a `ping` within 5 seconds, the command reports
   `{ "verdict": "blocked", "checks": [ { "name": "pi-subagents", "status": "fail", "detail": "pi-subagents is not installed" } ] }`
   and starts nothing.
@@ -207,8 +217,8 @@ The defaults that `/skill:reveng-init` proposes:
   `entry_appended` event. The extension registers an entry renderer for that entry type, so the
   TUI shows the verdict and every check. In print mode, with or without `--mode json`, it writes
   the result as one line of JSON to stderr, with both a Node-run and a Bun-compiled pi (a
-  Bun-compiled pi sends `console.log` output to stdout); stdout stays empty in text mode and holds only the
-  event stream in JSON mode.
+  Bun-compiled pi sends `console.log` output to stdout); stdout stays empty in text mode and
+  holds only the event stream in JSON mode.
 - A command asks no question. It reads everything it needs from its arguments and the manifest.
 
 ### 3.4 `/reveng-doctor`
@@ -281,17 +291,22 @@ The defaults that `/skill:reveng-init` proposes:
   Every test builds its workspace in a temporary directory.
 - `scripts/doctor.mjs` is tested for each `manifest` status in section 3.4.
 - The launcher is tested without pi, with a stand-in for pi's command registry and event bus:
-  - the `spawn` request names the workflow by absolute path, with `cwd` and `args`;
+  - the `spawn` request names the workflow by absolute path, with `cwd`, `args` and
+    `control: { enabled: false }`;
   - a completion for another run id is ignored;
   - a refused `spawn` reports `blocked` at once with a `spawn` check;
   - a run that ends with a status other than `completed` reports `blocked` with a `run` check;
   - the time limit reports `blocked`;
   - the time limit sends `stop` for its own run;
-  - no timer or listener stays active after the command ends, except the load-time
-    `before_agent_start` guard;
-  - only the completion turn of its own run is cancelled;
-  - each of the three notice types for its own run starts no model turn;
-  - a notice about its own run is dropped from the model's context;
+  - no timer stays active more than 2 seconds after the command ends, and no listener except
+    the load-time handlers;
+  - a completion of a child of its own run, and its own `stop`, take the idle-wake
+    reservation, which is released after 2 seconds or at the next run start; a completion of
+    another run takes none;
+  - the fallback cancels only a turn started by a notice about its own run, not a grouped
+    notice that also reports another run;
+  - a notice about its own run is dropped from the model's context, and a grouped notice that
+    also reports another run is kept;
   - a missing `ping` reply reports that pi-subagents is not installed;
   - a working directory below the Git root reports `blocked` with detail
     `start pi at <Git root>` and sends no `spawn`.
@@ -343,19 +358,25 @@ The defaults that `/skill:reveng-init` proposes:
   3. Doctor after init: copy `reveng.proposed.yaml` to `reveng.yaml` and run smoke 1 again.
      `manifest` is `ok`.
   4. Doctor in RPC mode, no model: send `{"type":"prompt","message":"/reveng-doctor"}` to
-     `pi --mode rpc --approve`. The event stream holds one `entry_appended` event with the result. If an assistant message
-     appears, its stop reason is `aborted` and it used 0 tokens. A background `subagent` run
-     that ends after `/reveng-doctor` still starts a model turn. A second prompt after the
-     command sends no text from the run's notices to the provider.
+     `pi --mode rpc --approve`. The event stream holds one `entry_appended` event with the
+     result, and no `agent_start` and no assistant message. A background `subagent` run that
+     ends more than 2 seconds after `/reveng-doctor` still starts a model turn. A second prompt
+     after the command sends no text from the run's notices to the provider.
 - Manual run on the meta repo (`main`): run `/skill:reveng-init` in the TUI, confirm the mapping,
   then run `/reveng-doctor`. `manifest` is `ok` or `warn` only.
 
 ## 6. Accepted risks
 
-- **The wake guard depends on an undocumented detail.** It matches the completion notice by
-  `details.runs[].runId`. If pi-subagents changes the notice, the guard stops matching and an
-  interactive session spends one model turn per stage. Smoke run 4 and `testedWith` catch it.
-  The child notice is matched by its text, which can change with any pi-subagents release.
+- **The wake suppression depends on undocumented details** (ADR 0007): the shape and 10-second
+  window of pi-subagents' idle-wake reservation, `details.runs[].runId` on the completion
+  notice, and the `Workflow run: <id>` line of the child notice. If pi-subagents changes one,
+  stage notices start turns again; the fallback cancels them at no token cost but leaves the
+  user-stop hold. Smoke run 4 and `testedWith` catch it.
+- **Collision window.** For up to 2 seconds after each child of a stage run completes, another
+  run's notice wakes nobody, and a grouped notice that reports a stage run and another run stays
+  in the context (ADR 0007).
+- **Runs without children.** A stage run whose final notice follows no child completion gets no
+  reservation; the fallback cancels its turn and leaves the user-stop hold.
 - **Init quality depends on the model.** The proposal can map a folder to the wrong kind. The
   user confirms every mapping, and the validator checks the structure, not the meaning.
 - **Globs are checked when the validator runs.** Evidence added later is picked up; evidence
