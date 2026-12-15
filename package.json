@@ -4,6 +4,9 @@
   "description": "Reverse-engineers legacy applications into analyses, a PRD and feature specifications.",
   "keywords": ["pi-package"],
   "license": "MIT",
+  "dependencies": {
+    "yaml": "2.8.3"
+  },
   "pi": {
     "skills": ["./skills"],
     "subagents": {

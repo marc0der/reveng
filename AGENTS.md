@@ -34,7 +34,7 @@ specifications decomposed from the PRD. The Bash CLI ended at tag `v0.2.1`; read
 Run from the repository root:
 
 ```bash
-node --test
+npm ci && node --test
 ```
 
 Smoke run, which calls the parent model once (`<path to reveng>` is this repository):
