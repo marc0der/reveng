@@ -12,7 +12,11 @@ process.once("exit", () => {
   for (const directory of contextDirectories) rmSync(directory, { recursive: true, force: true });
 });
 
-export function fakeContext({ hasUI = false } = {}) {
+export function customEntry(customType, data) {
+  return { type: "custom", customType, data };
+}
+
+export function fakeContext({ hasUI = false, entries = [] } = {}) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "reveng-context-")));
   contextDirectories.push(cwd);
   mkdirSync(join(cwd, ".git"));
@@ -21,7 +25,7 @@ export function fakeContext({ hasUI = false } = {}) {
   const context = {
     hasUI,
     cwd,
-    sessionManager: { getSessionId: () => sessionId },
+    sessionManager: { getSessionId: () => sessionId, getEntries: () => entries },
     abortCount: 0,
     abort() {
       context.abortCount += 1;
