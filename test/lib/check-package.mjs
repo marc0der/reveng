@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createFakePi } from "./fake-pi.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { compileWorkflow } from "./workflow.mjs";
 
@@ -201,6 +203,35 @@ function checkWorkflowReferences(root) {
       ...missingScripts.map((script) => `${file}: names missing script ${script}`),
     ];
   });
+}
+
+async function extensionFailures(root) {
+  const load = (file) => import(pathToFileURL(join(root, "extensions", file)).href);
+  const pi = createFakePi();
+  (await load("index.js")).default(pi);
+  const { STAGES } = await load("stages.js");
+  const { RESULT_ENTRY_TYPE } = await load("report.js");
+  const unprefixedCommands = [...pi.commands.keys()]
+    .filter((command) => !command.startsWith(PREFIX))
+    .map((command) => `extensions/index.js: command ${command} lacks ${PREFIX} prefix`);
+  const missingWorkflows = STAGES.filter(
+    (stage) => !existsSync(join(root, "workflows", stage.workflow)),
+  ).map(
+    (stage) => `extensions/stages.js: command ${stage.command} names missing workflow ${stage.workflow}`,
+  );
+  const missingRenderer = pi.renderers.has(RESULT_ENTRY_TYPE)
+    ? []
+    : [`extensions/index.js: no entry renderer for ${RESULT_ENTRY_TYPE}`];
+  return [...unprefixedCommands, ...missingWorkflows, ...missingRenderer];
+}
+
+// Node caches modules by URL, so check each root once per process.
+export async function checkExtension(root) {
+  try {
+    return await extensionFailures(root);
+  } catch (error) {
+    return [`extensions: cannot be loaded: ${error.message.split("\n")[0]}`];
+  }
 }
 
 export function checkPackage(root) {

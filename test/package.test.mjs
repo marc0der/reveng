@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkPackage } from "./lib/check-package.mjs";
+import { checkExtension, checkPackage } from "./lib/check-package.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageEntries = ["package.json", "extensions", "skills", "agents", "workflows", "scripts", "templates"];
@@ -469,5 +469,194 @@ describe("checkPackage", () => {
     assert.deepEqual(checkPackage(copy), [
       "workflows/nested/doctor.js: name doctor lacks reveng- prefix",
     ]);
+  });
+});
+
+describe("checkExtension", () => {
+  const ANOTHER_STAGE = [
+    "  {",
+    '    command: "reveng-other",',
+    '    description: "Another stage",',
+    '    workflow: "reveng-absent.js",',
+    "    timeLimitMs: 1,",
+    "    args: () => ({}),",
+    "  },",
+    "];",
+    "",
+  ].join("\n");
+
+  function withExtraCommand(copy, name) {
+    rewrite(copy, "extensions/index.js", (text) =>
+      text.replace(
+        "export default function reveng(pi) {",
+        `export default function reveng(pi) {\n  pi.registerCommand("${name}", { handler() {} });`,
+      ),
+    );
+  }
+
+  function withStageCommand(copy, command) {
+    rewrite(copy, "extensions/stages.js", (text) =>
+      text.replace('command: "reveng-doctor"', `command: "${command}"`),
+    );
+  }
+
+  function withStageWorkflow(copy, workflow) {
+    rewrite(copy, "extensions/stages.js", (text) =>
+      text.replace('workflow: "reveng-doctor.js"', `workflow: "${workflow}"`),
+    );
+  }
+
+  function withAnotherStage(copy) {
+    rewrite(copy, "extensions/stages.js", (text) => text.replace(/\];\n$/, ANOTHER_STAGE));
+  }
+
+  function withoutEntryRenderer(copy) {
+    rewrite(copy, "extensions/index.js", (text) =>
+      text.replace(/^ *pi\.registerEntryRenderer\(.*\n/m, ""),
+    );
+  }
+
+  test("accepts the repository root", async () => {
+    assert.deepEqual(await checkExtension(repositoryRoot), []);
+  });
+
+  test("accepts an unchanged copy of the package", async () => {
+    assert.deepEqual(await checkExtension(copyPackage()), []);
+  });
+
+  test("names a stage command that lacks the prefix", async () => {
+    const copy = copyPackage();
+    withStageCommand(copy, "doctor");
+    assert.deepEqual(await checkExtension(copy), ["extensions/index.js: command doctor lacks reveng- prefix"]);
+  });
+
+  test("names a command that the extension registers outside its stages", async () => {
+    const copy = copyPackage();
+    withExtraCommand(copy, "extra");
+    assert.deepEqual(await checkExtension(copy), ["extensions/index.js: command extra lacks reveng- prefix"]);
+  });
+
+  test("names every command that lacks the prefix, in registration order", async () => {
+    const copy = copyPackage();
+    withExtraCommand(copy, "extra");
+    withStageCommand(copy, "doctor");
+    assert.deepEqual(await checkExtension(copy), [
+      "extensions/index.js: command extra lacks reveng- prefix",
+      "extensions/index.js: command doctor lacks reveng- prefix",
+    ]);
+  });
+
+  for (const command of ["doctor", "x-reveng-doctor", "reveng"]) {
+    test(`names command ${command}, which does not start with reveng-`, async () => {
+      const copy = copyPackage();
+      withExtraCommand(copy, command);
+      assert.deepEqual(await checkExtension(copy), [
+        `extensions/index.js: command ${command} lacks reveng- prefix`,
+      ]);
+    });
+  }
+
+  test("names a stage whose workflow file does not exist", async () => {
+    const copy = copyPackage();
+    withStageWorkflow(copy, "reveng-missing.js");
+    assert.deepEqual(await checkExtension(copy), [
+      "extensions/stages.js: command reveng-doctor names missing workflow reveng-missing.js",
+    ]);
+  });
+
+  test("names a stage whose workflow file was removed", async () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "workflows/reveng-doctor.js"));
+    assert.deepEqual(await checkExtension(copy), [
+      "extensions/stages.js: command reveng-doctor names missing workflow reveng-doctor.js",
+    ]);
+  });
+
+  test("names only the stages whose workflow is missing", async () => {
+    const copy = copyPackage();
+    withAnotherStage(copy);
+    assert.deepEqual(await checkExtension(copy), [
+      "extensions/stages.js: command reveng-other names missing workflow reveng-absent.js",
+    ]);
+  });
+
+  test("names every stage whose workflow is missing, in table order", async () => {
+    const copy = copyPackage();
+    withAnotherStage(copy);
+    withStageWorkflow(copy, "reveng-gone.js");
+    assert.deepEqual(await checkExtension(copy), [
+      "extensions/stages.js: command reveng-doctor names missing workflow reveng-gone.js",
+      "extensions/stages.js: command reveng-other names missing workflow reveng-absent.js",
+    ]);
+  });
+
+  test("names a result entry type that has no renderer", async () => {
+    const copy = copyPackage();
+    withoutEntryRenderer(copy);
+    assert.deepEqual(await checkExtension(copy), ["extensions/index.js: no entry renderer for reveng-result"]);
+  });
+
+  test("names a result entry type whose renderer is registered for another type", async () => {
+    const copy = copyPackage();
+    rewrite(copy, "extensions/index.js", (text) =>
+      text.replace("registerEntryRenderer(RESULT_ENTRY_TYPE,", 'registerEntryRenderer("reveng-other",'),
+    );
+    assert.deepEqual(await checkExtension(copy), ["extensions/index.js: no entry renderer for reveng-result"]);
+  });
+
+  function withRenamedEntryType(copy) {
+    rewrite(copy, "extensions/report.js", (text) =>
+      text.replace('RESULT_ENTRY_TYPE = "reveng-result"', 'RESULT_ENTRY_TYPE = "reveng-renamed"'),
+    );
+  }
+
+  test("accepts a renderer that the extension registers for a renamed entry type", async () => {
+    const copy = copyPackage();
+    withRenamedEntryType(copy);
+    assert.deepEqual(await checkExtension(copy), []);
+  });
+
+  test("names the renamed entry type when its renderer is not registered", async () => {
+    const copy = copyPackage();
+    withRenamedEntryType(copy);
+    withoutEntryRenderer(copy);
+    assert.deepEqual(await checkExtension(copy), ["extensions/index.js: no entry renderer for reveng-renamed"]);
+  });
+
+  test("names every kind of failure in one run", async () => {
+    const copy = copyPackage();
+    withExtraCommand(copy, "extra");
+    withStageWorkflow(copy, "reveng-gone.js");
+    withoutEntryRenderer(copy);
+    assert.deepEqual(await checkExtension(copy), [
+      "extensions/index.js: command extra lacks reveng- prefix",
+      "extensions/stages.js: command reveng-doctor names missing workflow reveng-gone.js",
+      "extensions/index.js: no entry renderer for reveng-result",
+    ]);
+  });
+
+  test("names an extension module that is missing", async () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "extensions/stages.js"));
+    const failures = await checkExtension(copy);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /^extensions: cannot be loaded: .*stages\.js/);
+  });
+
+  test("names an extension without a package entry file", async () => {
+    const copy = copyPackage();
+    rmSync(join(copy, "extensions/index.js"));
+    const failures = await checkExtension(copy);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /^extensions: cannot be loaded: .*index\.js/);
+  });
+
+  test("names a factory that throws, by the first line of its message", async () => {
+    const copy = copyPackage();
+    writeFileSync(
+      join(copy, "extensions/index.js"),
+      'export default function reveng() {\n  throw new Error("boom\\nsecond line");\n}\n',
+    );
+    assert.deepEqual(await checkExtension(copy), ["extensions: cannot be loaded: boom"]);
   });
 });
