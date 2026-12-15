@@ -268,9 +268,17 @@ function checkSelections(evidence, workspace, realRoot) {
   );
 }
 
+function isExistingFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function placedEntries(manifest) {
   const standards = isStringList(manifest.standards)
-    ? manifest.standards.map((entry) => ({ field: "standards", entry }))
+    ? manifest.standards.map((entry) => ({ field: "standards", entry, mustBeFile: true }))
     : [];
   const outputs = isMapping(manifest.outputs)
     ? OUTPUT_KEYS.filter((key) => typeof manifest.outputs[key] === "string").map((key) => ({
@@ -281,10 +289,17 @@ function placedEntries(manifest) {
   return [...standards, ...outputs];
 }
 
+function placementMessage({ entry, mustBeFile }, workspace, realRoot) {
+  const path = join(workspace, entry);
+  const message = containmentMessage(entry, path, realRoot);
+  if (message !== undefined || !mustBeFile) return message;
+  return isExistingFile(path) ? undefined : `${entry} is not an existing file`;
+}
+
 function checkPlacements(manifest, workspace, realRoot) {
-  return placedEntries(manifest).flatMap(({ field, entry }) => {
-    const message = containmentMessage(entry, join(workspace, entry), realRoot);
-    return message === undefined ? [] : [problem(field, message)];
+  return placedEntries(manifest).flatMap((placed) => {
+    const message = placementMessage(placed, workspace, realRoot);
+    return message === undefined ? [] : [problem(placed.field, message)];
   });
 }
 

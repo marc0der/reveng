@@ -205,12 +205,14 @@ describe("manifest file errors", () => {
 
 describe("manifest top-level keys", () => {
   test("accepts a manifest whose top-level keys are well formed", () => {
-    const output = validate(`${WELL_FORMED}focus: >
+    const text = `${WELL_FORMED}focus: >
   Rule administration.
   Batch rules are out of scope.
 standards:
   - docs/standards/simplified-technical-english.md
-`);
+`;
+    const files = { "docs/standards/simplified-technical-english.md": "x", "reveng.yaml": text };
+    const { output } = runManifest(files);
     assert.deepEqual(output.errors, []);
     assert.equal(output.valid, true);
   });
@@ -311,7 +313,13 @@ standards:
 
   test("accepts standards that is an empty list or a list of strings", () => {
     assert.deepEqual(validate(`${WELL_FORMED}standards: []\n`).errors, []);
-    assert.deepEqual(validate(`${WELL_FORMED}standards: [a.md, b.md]\n`).errors, []);
+    const files = {
+      "docs/d.md": "x",
+      "a.md": "x",
+      "b.md": "x",
+      "reveng.yaml": `${WELL_FORMED}standards: [a.md, b.md]\n`,
+    };
+    assert.deepEqual(runManifest(files).output.errors, []);
   });
 
   test("reports the errors of several keys together", () => {
@@ -1554,5 +1562,71 @@ describe("manifest symbolic links that leave the workspace", () => {
     symlinkSync(workspace, entrance);
     const { output } = runValidator(entrance);
     assert.deepEqual(output.errors, [leavesWorkspace(PATHS_FIELD, "docs/")]);
+  });
+});
+
+function notAnExistingFile(entry) {
+  return { field: "standards", message: `${entry} is not an existing file` };
+}
+
+describe("manifest standards files", () => {
+  test("reports a standards entry that does not exist under standards", () => {
+    const output = placementOutput({}, { standards: ["house/std.md"] });
+    assert.deepEqual(output.errors, [notAnExistingFile("house/std.md")]);
+    assert.equal(output.valid, false);
+  });
+
+  test("accepts a standards entry that is an existing file", () => {
+    const output = placementOutput({ "house/std.md": "x" }, { standards: ["house/std.md"] });
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.valid, true);
+  });
+
+  test("accepts a standards entry that is an empty file", () => {
+    const output = placementOutput({ "house/std.md": "" }, { standards: ["house/std.md"] });
+    assert.deepEqual(output.errors, []);
+  });
+
+  test("reports a standards entry that is a directory", () => {
+    const output = placementOutput({ "house/std.md": "x" }, { standards: ["house/"] });
+    assert.deepEqual(output.errors, [notAnExistingFile("house/")]);
+  });
+
+  test("reports a standards entry that is a glob, because standards name files", () => {
+    const output = placementOutput({ "house/std.md": "x" }, { standards: ["house/*.md"] });
+    assert.deepEqual(output.errors, [notAnExistingFile("house/*.md")]);
+  });
+
+  test("reports a standards entry that is a link to a missing file", () => {
+    const files = { "house/std.md": { linkTo: "../gone.md" } };
+    const output = placementOutput(files, { standards: ["house/std.md"] });
+    assert.deepEqual(output.errors, [notAnExistingFile("house/std.md")]);
+  });
+
+  test("reports each missing standards entry in order and not the entry that exists", () => {
+    const standards = ["one.md", "house/std.md", "two.md"];
+    const output = placementOutput({ "house/std.md": "x" }, { standards });
+    assert.deepEqual(output.errors, [notAnExistingFile("one.md"), notAnExistingFile("two.md")]);
+  });
+
+  test("reports a missing standards entry after the errors of the other fields", () => {
+    const output = placementOutput({}, { standards: ["house/std.md"], extra: 1 });
+    assert.deepEqual(output.errors, [
+      { field: "extra", message: "unknown key" },
+      notAnExistingFile("house/std.md"),
+    ]);
+  });
+
+  test("reports a missing standards entry beside the placement error of an output", () => {
+    const changes = { standards: ["house/std.md"], ...outputsWith({ prd: "/PRD.md" }) };
+    const output = placementOutput({}, changes);
+    assert.deepEqual(output.errors, [
+      notAnExistingFile("house/std.md"),
+      absolutePath("outputs.prd", "/PRD.md"),
+    ]);
+  });
+
+  test("makes every lens not ready when a standards file is missing", () => {
+    assertEveryLensNotReady(placementOutput({}, { standards: ["house/std.md"] }));
   });
 });
