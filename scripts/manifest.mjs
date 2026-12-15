@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
 
@@ -114,6 +114,45 @@ function checkEvidence(evidence) {
   );
 }
 
+function filesAt(path, visitedPaths) {
+  try {
+    const realPath = realpathSync(path);
+    if (visitedPaths.has(realPath)) return [];
+    visitedPaths.add(realPath);
+    if (statSync(realPath).isFile()) return [path];
+    return readdirSync(realPath)
+      .filter((name) => !name.startsWith("."))
+      .flatMap((name) => filesAt(join(path, name), visitedPaths));
+  } catch {
+    return [];
+  }
+}
+
+function selectNamedFiles(workspace, entry) {
+  const name = entry.replace(/\/$/, "");
+  return name === "" ? [] : filesAt(join(workspace, name), new Set());
+}
+
+function entryLists(evidence) {
+  if (!isMapping(evidence)) return [];
+  return Object.entries(evidence).flatMap(([kind, lists]) =>
+    EVIDENCE_KINDS.includes(kind) && isMapping(lists)
+      ? KIND_KEYS.filter((key) => isStringList(lists[key])).map((key) => ({
+          field: fieldPath(fieldPath("evidence", kind), key),
+          entries: lists[key],
+        }))
+      : [],
+  );
+}
+
+function checkSelections(evidence, workspace) {
+  return entryLists(evidence).flatMap(({ field, entries }) =>
+    entries
+      .filter((entry) => selectNamedFiles(workspace, entry).length === 0)
+      .map((entry) => problem(field, `no file matches ${entry}`)),
+  );
+}
+
 function checkLenses(lenses, evidence) {
   if (!isMapping(lenses)) return [problem("lenses", "must be a mapping")];
   const definedKinds = isMapping(evidence) ? Object.keys(evidence) : undefined;
@@ -149,9 +188,12 @@ function checkOutputs(outputs) {
   return errors;
 }
 
-function checkManifest(manifest) {
+function checkManifest(manifest, workspace) {
   const errors = checkTopLevel(manifest);
-  if (Object.hasOwn(manifest, "evidence")) errors.push(...checkEvidence(manifest.evidence));
+  if (Object.hasOwn(manifest, "evidence")) {
+    errors.push(...checkEvidence(manifest.evidence));
+    errors.push(...checkSelections(manifest.evidence, workspace));
+  }
   if (Object.hasOwn(manifest, "lenses")) {
     errors.push(...checkLenses(manifest.lenses, manifest.evidence));
   }
@@ -196,7 +238,7 @@ const { manifest, errors: readErrors } = readManifest(
   join(request.workspace, manifestPath),
   manifestPath,
 );
-const errors = manifest === undefined ? readErrors : checkManifest(manifest);
+const errors = manifest === undefined ? readErrors : checkManifest(manifest, request.workspace);
 const warnings = errors.length === 0 ? checkUnreadKinds(manifest) : [];
 console.log(
   JSON.stringify({
