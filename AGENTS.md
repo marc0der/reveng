@@ -24,6 +24,7 @@ specifications decomposed from the PRD. The Bash CLI ended at tag `v0.2.1`; read
 | `workflows/` | The pi-subagents workflows |
 | `scripts/` | The Node scripts that `reveng-step` runs |
 | `templates/` | The output templates |
+| `references/` | Rules that writing agents read in full |
 | `fixture/` | The invented application that smoke runs use |
 | `reveng.yaml` | Not in this repository: the workspace manifest at a workspace root (`specs/005-workspace-manifest.md`, section 3.1) |
 | `test/` | The `node --test` tests |
