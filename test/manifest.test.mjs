@@ -1130,6 +1130,12 @@ describe("manifest glob file selection", () => {
       "docs/a+b(1)*.md",
     ],
     ["a file whose glob names hold brackets", { "docs/[a]x.md": "x" }, "docs/[a]*.md"],
+    ["a file whose glob names hold $", { "docs/a$x.md": "x" }, "docs/a$*.md"],
+    ["a file whose glob names hold ^", { "docs/a^x.md": "x" }, "docs/a^*.md"],
+    ["a file whose glob names hold |", { "docs/a|x.md": "x" }, "docs/a|*.md"],
+    ["a file whose glob names hold {", { "docs/a{x.md": "x" }, "docs/a{*.md"],
+    ["a file whose glob names hold }", { "docs/a}x.md": "x" }, "docs/a}*.md"],
+    ["a file whose glob names hold \\", { "docs/a\\x.md": "x" }, "docs/a\\*.md"],
     [
       "a file below a dot directory that ** reaches after the entry names it",
       { ".h/a": "x" },
@@ -1192,6 +1198,11 @@ describe("manifest glob file selection", () => {
       "docs/*.md",
     ],
     ["a dot in a pattern that is not a wildcard", { "docs/abm": "x" }, "docs/a.m*"],
+    [
+      "a file that the text before a | in the glob matches alone",
+      { "docs/ax.txt": "x" },
+      "docs/a|b*.md",
+    ],
     [
       "a dot file below a dot directory that the final ** would cross",
       { ".h/.h": "x" },
