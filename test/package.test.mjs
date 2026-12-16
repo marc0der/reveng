@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { checkExtension, checkPackage } from "./lib/check-package.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-const packageEntries = ["package.json", "extensions", "skills", "agents", "workflows", "scripts", "templates"];
+const packageEntries = ["package.json", "extensions", "skills", "agents", "workflows", "scripts", "templates", "references"];
 const copies = [];
 
 after(() => {
@@ -469,6 +469,84 @@ describe("checkPackage", () => {
     assert.deepEqual(checkPackage(copy), [
       "workflows/nested/doctor.js: name doctor lacks reveng- prefix",
     ]);
+  });
+});
+
+describe("checkPackage evidence rules", () => {
+  const RULES_FILE = "references/evidence-rules.md";
+  const HEADINGS = [
+    "## 1. Evidence",
+    "## 2. Claims",
+    "## 3. Ranking",
+    "## 4. Rules per kind",
+    "## 5. Conflicts",
+    "## 6. Citations",
+  ];
+  const KINDS = ["screenshots", "transcripts", "documentation", "decisions", "application-source", "database-source"];
+
+  test("names a missing evidence rules file", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, RULES_FILE));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: missing`]);
+  });
+
+  for (const heading of HEADINGS) {
+    test(`names a missing heading ${heading}`, () => {
+      const copy = copyPackage();
+      rewrite(copy, RULES_FILE, (text) => text.replace(`${heading}\n`, "\n"));
+      assert.ok(checkPackage(copy).includes(`${RULES_FILE}: no heading ${heading}`));
+    });
+  }
+
+  test("names only the heading that is missing", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 5. Conflicts\n", "\n"));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 5. Conflicts`]);
+  });
+
+  for (const kind of KINDS) {
+    test(`names a ranking without ${kind}`, () => {
+      const copy = copyPackage();
+      rewrite(copy, RULES_FILE, (text) => {
+        const [before, after] = text.split("## 4. Rules per kind");
+        return `${before.replaceAll(`\`${kind}\``, kind)}## 4. Rules per kind${after}`;
+      });
+      assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: ranking does not name ${kind}`]);
+    });
+  }
+
+  test("takes a kind named outside the ranking as not ranked", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => {
+      const [before, after] = text.split("## 3. Ranking");
+      const [ranking, rest] = after.split("## 4. Rules per kind");
+      return `${before}## 3. Ranking${ranking.replaceAll("`decisions`", "decisions")}## 4. Rules per kind${rest}\nOnly \`decisions\` here.\n`;
+    });
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: ranking does not name decisions`]);
+  });
+
+  test("names every missing heading and kind in one run", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, RULES_FILE), "# Evidence rules\n\n## 3. Ranking\n\n`screenshots`\n");
+    assert.deepEqual(checkPackage(copy), [
+      ...HEADINGS.filter((heading) => heading !== "## 3. Ranking").map(
+        (heading) => `${RULES_FILE}: no heading ${heading}`,
+      ),
+      ...KINDS.filter((kind) => kind !== "screenshots").map((kind) => `${RULES_FILE}: ranking does not name ${kind}`),
+    ]);
+  });
+
+  test("names a missing ranking heading without naming every kind", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 3. Ranking\n", "\n"));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 3. Ranking`]);
+  });
+
+  test("ends the ranking at the next heading when it is the last section", () => {
+    const copy = copyPackage();
+    const text = `# Evidence rules\n\n${HEADINGS.filter((heading) => heading !== "## 3. Ranking").join("\n\n")}\n\n## 3. Ranking\n\n${KINDS.map((kind) => `\`${kind}\``).join("\n")}\n`;
+    writeFileSync(join(copy, RULES_FILE), text);
+    assert.deepEqual(checkPackage(copy), []);
   });
 });
 
