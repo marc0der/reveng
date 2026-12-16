@@ -93,6 +93,9 @@ export function createFakePi() {
     totalListenerCount() {
       return [...listeners.values()].reduce((total, handlers) => total + handlers.size, 0);
     },
+    totalHandlerCount() {
+      return [...pi.handlers.values()].reduce((total, handlers) => total + handlers.length, 0);
+    },
   };
   return pi;
 }

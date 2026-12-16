@@ -84,11 +84,13 @@ describe("extension commands", () => {
   test("creates the launcher once at load, with one completion listener", async () => {
     const pi = loaded();
     assert.equal(pi.listenerCount(COMPLETE_CHANNEL), 1);
+    const handlersAtLoad = pi.totalHandlerCount();
     const run = pi.commands.get("reveng-doctor").handler("", fakeContext());
     await settle();
     pi.events.emit(COMPLETE_CHANNEL, completed(VERDICT));
     await run;
     assert.equal(pi.listenerCount(COMPLETE_CHANNEL), 1);
+    assert.equal(pi.totalHandlerCount(), handlersAtLoad);
   });
 });
 
