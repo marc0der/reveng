@@ -31,3 +31,10 @@ the same commit.
 Change a script under `scripts/` in the same commit as its test under `test/`.
 *Why:* `reveng-step` runs the script unattended, and a changed script with an old test passes
 while behaving differently.
+
+## RULE-010: Evidence kinds change with their ranking
+
+Change the evidence kinds in `scripts/manifest.mjs` and the ranking in
+`references/evidence-rules.md` in the same commit.
+*Why:* no test compares the validator's kinds with the ranking, so a kind in one and not the
+other passes unnoticed.
