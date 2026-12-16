@@ -9,6 +9,7 @@ const EVIDENCE_KINDS = [
   "screenshots",
   "transcripts",
   "documentation",
+  "decisions",
   "application-source",
   "database-source",
 ];

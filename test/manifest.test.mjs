@@ -369,6 +369,7 @@ const KINDS = [
   "screenshots",
   "transcripts",
   "documentation",
+  "decisions",
   "application-source",
   "database-source",
 ];
@@ -429,7 +430,7 @@ describe("manifest evidence mapping", () => {
     });
   }
 
-  test("reports a kind outside the five under its name and checks nothing else of it", () => {
+  test("reports a kind outside the six under its name and checks nothing else of it", () => {
     const output = withEvidence({
       sources: { paths: ["a/"], bogus: 1 },
       documentation: { paths: ["a/"] },
@@ -756,7 +757,7 @@ describe("manifest lens readiness", () => {
     assert.deepEqual(states.interaction, { ready: true, reason: "reads documentation" });
   });
 
-  for (const kind of ["documentation", "application-source", "database-source"]) {
+  for (const kind of ["documentation", "decisions", "application-source", "database-source"]) {
     test(`makes a lens that reads ${kind} ready with paths only`, () => {
       const states = lensStatesFor({ [kind]: { paths: ["a/"] } }, { domain: [kind] });
       assert.deepEqual(states.domain, { ready: true, reason: `reads ${kind}` });
@@ -1801,7 +1802,7 @@ describe("manifest unprepared evidence warning", () => {
     });
   }
 
-  for (const kind of ["documentation", "application-source", "database-source"]) {
+  for (const kind of ["documentation", "decisions", "application-source", "database-source"]) {
     test(`gives no warning for ${kind} with more paths files than prepared files`, () => {
       const files = { ...filesIn("raw", "a", "b", "c"), ...filesIn("ready", "a") };
       const output = unpreparedOutput(files, kind, { paths: ["raw/"], prepared: ["ready/"] });
