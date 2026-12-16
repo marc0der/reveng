@@ -38,6 +38,10 @@ function isStringList(value) {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
+function yamlProblem(field, error) {
+  return problem(field, `invalid YAML: ${error.message.split("\n")[0].replace(/:$/, "")}`);
+}
+
 function readManifest(path, field) {
   let source;
   try {
@@ -48,12 +52,14 @@ function readManifest(path, field) {
   }
   const document = parseDocument(source);
   if (document.errors.length > 0) {
-    const errors = document.errors.map((error) =>
-      problem(field, `invalid YAML: ${error.message.split("\n")[0].replace(/:$/, "")}`),
-    );
-    return { errors };
+    return { errors: document.errors.map((error) => yamlProblem(field, error)) };
   }
-  const manifest = document.toJS();
+  let manifest;
+  try {
+    manifest = document.toJS();
+  } catch (error) {
+    return { errors: [yamlProblem(field, error)] };
+  }
   if (!isMapping(manifest)) {
     return { errors: [problem(field, "the document is not a mapping")] };
   }

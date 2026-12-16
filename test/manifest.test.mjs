@@ -188,6 +188,27 @@ describe("manifest file errors", () => {
     });
   }
 
+  test("reports an unquoted **/*.md entry, which YAML reads as an alias, and exits 0", () => {
+    const text = WELL_FORMED.replace("paths:\n      - docs/", "paths: [**/*.md]");
+    assert.match(text, /paths: \[\*\*\/\*\.md\]/);
+    const { status, output } = runManifest({ "reveng.yaml": text });
+    assert.equal(status, 0);
+    assert.equal(output.valid, false);
+    assert.equal(output.errors.length, 1);
+    assert.equal(output.errors[0].field, "reveng.yaml");
+    assert.match(output.errors[0].message, /^invalid YAML: Unresolved alias .*: \*\/\*\.md$/);
+  });
+
+  test("reports more than 100 alias expansions as a YAML error, and exits 0", () => {
+    const text = `anchor: &a x\nexpansions: [${Array(101).fill("*a").join(", ")}]\n`;
+    const { status, output } = runManifest({ "reveng.yaml": text });
+    assert.equal(status, 0);
+    assert.equal(output.valid, false);
+    assert.equal(output.errors.length, 1);
+    assert.equal(output.errors[0].field, "reveng.yaml");
+    assert.match(output.errors[0].message, /^invalid YAML: Excessive alias count/);
+  });
+
   test("reports every YAML error, not only the first", () => {
     const output = validate("a: 1\na: 2\nb: 1\nb: 2\n");
     assert.equal(output.errors.length, 2);
