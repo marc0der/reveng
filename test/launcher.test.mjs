@@ -1126,7 +1126,7 @@ describe("launch own run notices", () => {
   }
 
   describe("context", () => {
-    test("registers one context handler and one before_agent_start handler at load, and no listener", () => {
+    test("registers one context handler and one before_agent_start handler at load, and no listener beyond the completion one", () => {
       const pi = createFakePi();
       createLauncher(pi);
       assert.equal(pi.handlers.get("context").length, 1);
