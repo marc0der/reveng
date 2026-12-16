@@ -231,8 +231,9 @@ function launching({ stage = STAGE, ctx = fakeContext(), runId = "run-1", option
   pi.answer("ping", () => ({ success: true, data: {} }));
   pi.answer("spawn", () => ({ success: true, data: { details: { runId } } }));
   const launcher = createLauncher(pi, options);
+  const handlersAtLoad = pi.totalHandlerCount();
   const outcome = launcher.launch(stage, ctx);
-  return { pi, ctx, runId, launcher, outcome, pending: resultOf(outcome) };
+  return { pi, ctx, runId, launcher, handlersAtLoad, outcome, pending: resultOf(outcome) };
 }
 
 const completed = (runId, value) => ({ runId, success: true, state: "complete", workflow: { value } });
@@ -446,13 +447,15 @@ describe("launch completion listener", () => {
 
   test("adds no listener and leaves no timer while it waits and after it returns", async () => {
     const timers = createTimerSpy();
-    const { pi, runId, pending } = launching({ options: { timers } });
+    const { pi, runId, handlersAtLoad, pending } = launching({ options: { timers } });
     await settle();
     assert.equal(pi.listenerCount(COMPLETE_CHANNEL), 1);
     assert.equal(pi.totalListenerCount(), 1);
+    assert.equal(pi.totalHandlerCount(), handlersAtLoad);
     pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
     await pending;
     assert.equal(pi.totalListenerCount(), 1);
+    assert.equal(pi.totalHandlerCount(), handlersAtLoad);
     assert.deepEqual(timers.activeTimers(), []);
   });
 });
@@ -796,17 +799,18 @@ describe("launch time limit", () => {
   });
 
   test("leaves no timer but the reservation release, completion entry or extra listener after a timeout", async () => {
-    const { pi, launcher, timers, pending } = limited({ stopReply: acknowledged });
+    const { pi, launcher, timers, handlersAtLoad, pending } = limited({ stopReply: acknowledged });
     await settle();
     timers.fire(limitTimer(timers));
     await pending;
     assert.deepEqual(timers.activeTimers().map((timer) => timer.ms), [DEFAULT_RELEASE_MS]);
     assert.deepEqual(launcher.awaitedRunIds(), []);
     assert.equal(pi.totalListenerCount(), 1);
+    assert.equal(pi.totalHandlerCount(), handlersAtLoad);
   });
 
   test("leaves no timer but the reservation release, completion entry or extra listener after a timeout without a stop reply", async () => {
-    const { pi, launcher, timers, pending } = limited();
+    const { pi, launcher, timers, handlersAtLoad, pending } = limited();
     await settle();
     timers.fire(limitTimer(timers));
     await settle();
@@ -815,6 +819,7 @@ describe("launch time limit", () => {
     assert.deepEqual(timers.activeTimers().map((timer) => timer.ms), [DEFAULT_RELEASE_MS]);
     assert.deepEqual(launcher.awaitedRunIds(), []);
     assert.equal(pi.totalListenerCount(), 1);
+    assert.equal(pi.totalHandlerCount(), handlersAtLoad);
   });
 
   test("ignores the completion of a run that already timed out", async () => {
@@ -1073,7 +1078,7 @@ describe("launch idle-wake reservation", () => {
   });
 
   test("leaves no timer but the release timer, and no extra listener, after a child and its run completed", async () => {
-    const { pi, ctx, runId, launcher, timers, pending } = reserving();
+    const { pi, ctx, runId, launcher, timers, handlersAtLoad, pending } = reserving();
     await settle();
     pi.events.emit(COMPLETE_CHANNEL, childOf(runId));
     pi.events.emit(COMPLETE_CHANNEL, completed(runId, {}));
@@ -1081,6 +1086,7 @@ describe("launch idle-wake reservation", () => {
     assert.deepEqual(timers.activeTimers().map((timer) => timer.ms), [DEFAULT_RELEASE_MS]);
     assert.deepEqual(launcher.awaitedRunIds(), []);
     assert.equal(pi.totalListenerCount(), 1);
+    assert.equal(pi.totalHandlerCount(), handlersAtLoad);
     assert.equal(typeof sentAtOf(ctx), "number");
   });
 });

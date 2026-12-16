@@ -133,6 +133,16 @@ describe("createFakePi recorders", () => {
     assert.deepEqual(pi.handlers.get("context"), [first, second]);
     assert.deepEqual(pi.handlers.get("agent_start"), [other]);
   });
+
+  test("counts the handlers of every pi event, and no event bus listener", () => {
+    const pi = createFakePi();
+    assert.equal(pi.totalHandlerCount(), 0);
+    pi.on("context", () => {});
+    pi.on("agent_start", () => {});
+    pi.on("context", () => {});
+    pi.events.on("context", () => {});
+    assert.equal(pi.totalHandlerCount(), 3);
+  });
 });
 
 describe("createTimerSpy", () => {
