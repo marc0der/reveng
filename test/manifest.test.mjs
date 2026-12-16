@@ -1144,6 +1144,26 @@ describe("manifest glob file selection", () => {
       { "docs/a/x.md": "x", "docs/b": { linkTo: "a" } },
       "docs/b/*.md",
     ],
+    [
+      "a file below a directory that a symbolic link beside it also reaches",
+      { "docs/a/x.md": "x", "docs/b": { linkTo: "a" } },
+      "docs/a*/x.md",
+    ],
+    [
+      "a file below a symbolic link to a directory beside it",
+      { "docs/a/x.md": "x", "docs/b": { linkTo: "a" } },
+      "docs/b*/x.md",
+    ],
+    [
+      "a file that a symbolic link beside it also names",
+      { "docs/a.md": "x", "docs/b.md": { linkTo: "a.md" } },
+      "docs/a*.md",
+    ],
+    [
+      "a symbolic link to a file beside it",
+      { "docs/a.md": "x", "docs/b.md": { linkTo: "a.md" } },
+      "docs/b*.md",
+    ],
   ];
   for (const [name, files, entry] of SELECTING) {
     test(`selects ${name}`, () => {
@@ -1220,6 +1240,18 @@ describe("manifest glob file selection", () => {
       noFileMatches(PATHS_FIELD, "docs/*.txt"),
       noFileMatches(PATHS_FIELD, "docs/**/z.md"),
     ]);
+  });
+
+  test("terminates on symbolic links that loop through two directories below **", () => {
+    const files = {
+      "docs/one/to-two": { linkTo: "../two" },
+      "docs/two/to-one": { linkTo: "../one" },
+      "docs/one/to-docs": { linkTo: ".." },
+      "docs/two/to-docs": { linkTo: ".." },
+      "docs/two/a.md": "x",
+    };
+    const output = selectionOutput(files, { documentation: { paths: ["docs/**/a.md"] } });
+    assert.deepEqual(output.errors, []);
   });
 
   test("resolves a glob against the workspace and not the working directory", () => {

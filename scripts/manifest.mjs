@@ -131,15 +131,20 @@ function isVisibleName(name) {
   return !isDotName(name);
 }
 
-function filesAt(path, visitedPaths, entersName = isVisibleName) {
+function filesAt(path, { entersName = isVisibleName, visitedPaths, ancestorRealPaths = [] } = {}) {
   try {
     const realPath = realpathSync(path);
-    if (visitedPaths.has(realPath)) return [];
-    visitedPaths.add(realPath);
+    if (visitedPaths?.has(realPath) || ancestorRealPaths.includes(realPath)) return [];
+    visitedPaths?.add(realPath);
     if (statSync(realPath).isFile()) return [path];
+    const walkBelow = {
+      entersName,
+      visitedPaths,
+      ancestorRealPaths: [...ancestorRealPaths, realPath],
+    };
     return readdirSync(realPath)
       .filter(entersName)
-      .flatMap((name) => filesAt(join(path, name), visitedPaths, entersName));
+      .flatMap((name) => filesAt(join(path, name), walkBelow));
   } catch {
     return [];
   }
@@ -226,7 +231,7 @@ function walkStart(workspace, patternSegments) {
 function selectGlobbedFiles(workspace, patternSegments) {
   const entersName = (name) =>
     isVisibleName(name) || patternSegments.some((segment) => matchesName(segment, name));
-  return filesAt(walkStart(workspace, patternSegments), new Set(), entersName).filter((path) =>
+  return filesAt(walkStart(workspace, patternSegments), { entersName }).filter((path) =>
     matchSegments(patternSegments, relative(workspace, path).split(sep)),
   );
 }
@@ -236,7 +241,7 @@ function selectFiles(workspace, entry) {
   const patternSegments = patternSegmentsOf(entry);
   return isGlob(patternSegments)
     ? selectGlobbedFiles(workspace, patternSegments)
-    : filesAt(walkStart(workspace, patternSegments), new Set());
+    : filesAt(walkStart(workspace, patternSegments), { visitedPaths: new Set() });
 }
 
 function isInside(realRoot, realPath) {
