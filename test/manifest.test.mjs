@@ -2103,6 +2103,27 @@ describe("manifest evidence entries that could select outputs", () => {
     ]);
   });
 
+  test("reports an entry that climbs out of the workspace and back into every output", () => {
+    const workspace = buildWorkspace({ "reveng/a.md": "x" });
+    const entry = `../${basename(workspace)}/reveng/`;
+    const output = manifestOutputIn(workspace, evidencePaths(entry));
+    assert.deepEqual(output.errors, [
+      couldSelect(entry, "analyses"),
+      couldSelect(entry, "prd"),
+      couldSelect(entry, "features"),
+    ]);
+  });
+
+  test("reports an entry that could select an output that climbs out and back in", () => {
+    const workspace = buildWorkspace({ "docs/a.md": "x" });
+    const analyses = `../${basename(workspace)}/docs/reveng/`;
+    const output = manifestOutputIn(workspace, {
+      ...evidencePaths("docs/"),
+      ...outputsWith({ ...HIDDEN_OUTPUTS, analyses }),
+    });
+    assert.deepEqual(output.errors, [couldSelect("docs/", "analyses")]);
+  });
+
   test("does not judge an output or an entry that leaves the workspace", () => {
     const output = overlapOutput(["../out/**"], { analyses: "../out/" });
     assert.deepEqual(output.errors, [
