@@ -234,6 +234,50 @@ export async function checkExtension(root) {
   }
 }
 
+const EVIDENCE_RULES = "references/evidence-rules.md";
+const EVIDENCE_RULES_HEADINGS = [
+  "## 1. Evidence",
+  "## 2. Claims",
+  "## 3. Ranking",
+  "## 4. Rules per kind",
+  "## 5. Conflicts",
+  "## 6. Citations",
+];
+const RANKING_HEADING = "## 3. Ranking";
+const RANKED_KINDS = [
+  "screenshots",
+  "transcripts",
+  "documentation",
+  "decisions",
+  "application-source",
+  "database-source",
+];
+
+function rankingLines(lines) {
+  const start = lines.indexOf(RANKING_HEADING);
+  if (start === -1) return undefined;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => line.startsWith("## "));
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+function checkEvidenceRules(root) {
+  const path = join(root, EVIDENCE_RULES);
+  if (!existsSync(path)) return [`${EVIDENCE_RULES}: missing`];
+  const lines = readFileSync(path, "utf8").split("\n").map((line) => line.trimEnd());
+  const missingHeadings = EVIDENCE_RULES_HEADINGS.filter((heading) => !lines.includes(heading)).map(
+    (heading) => `${EVIDENCE_RULES}: no heading ${heading}`,
+  );
+  const ranking = rankingLines(lines)?.join("\n");
+  const unrankedKinds =
+    ranking === undefined
+      ? []
+      : RANKED_KINDS.filter((kind) => !ranking.includes(`\`${kind}\``)).map(
+          (kind) => `${EVIDENCE_RULES}: ranking does not name ${kind}`,
+        );
+  return [...missingHeadings, ...unrankedKinds];
+}
+
 export function checkPackage(root) {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const dependencies = Object.keys(manifest.dependencies ?? {});
@@ -244,5 +288,6 @@ export function checkPackage(root) {
     ...checkScripts(root, dependencies),
     ...checkExtensionImports(root, dependencies),
     ...checkWorkflowReferences(root),
+    ...checkEvidenceRules(root),
   ];
 }
