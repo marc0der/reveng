@@ -9,8 +9,9 @@ extends: ["004"]
 # Evidence Rules — Specification
 
 Amends `specs/005-workspace-manifest.md`. This spec replaces, in section 3.1, the list of
-evidence kinds, the `lenses` example and the `standards` bullet, and adds to the defaults; in
-section 3.2, the error "an evidence kind outside the five". It amends
+evidence kinds, the `lenses` example (adding a `decisions` entry to the example's `evidence`)
+and the `standards` bullet, and adds to the defaults; in section 3.2, the error "an evidence
+kind outside the five". It amends
 `specs/006-init-evidence-rules.md`: it adds to section 3.1 (step 3 and step 5 of
 `/skill:reveng-init`) and to the expectations of smoke run 2 in section 5. It extends
 `specs/004-pi-package-skeleton.md`, section 3.5, with two fixture files. Spec 006, sections 6
@@ -41,10 +42,13 @@ package rules file and a `decisions` kind. The way the rules reach agents is in
 
 ## 2. Rule
 
-- The package ships `references/evidence-rules.md`. Every agent that writes an analysis, the
-  PRD or a feature specification applies it. Where a house standard contradicts it, the rules
+- The package ships `references/evidence-rules.md`. Every agent that writes an analysis
+  applies it in full. The PRD and feature-specification writers apply its sections 2 and 5; how
+  they cite and rank the analyses is set by the Output contract and AS-IS PRD synthesis specs.
+  Where a house standard contradicts it, the rules
   file applies.
-- An evidence kind sets the rank of every file it selects. The manifest has no rank of its own.
+- An evidence kind sets the rank of every file it selects, except where section 4 of the rules
+  file says otherwise. The manifest has no rank of its own.
 - Reveng describes the application as it is (AS-IS). A record or statement about a target
   system is not evidence of the application.
 - `decisions` is a sixth evidence kind: reviewed decision records about the application.
@@ -57,17 +61,20 @@ A Markdown file in British English with these six sections, in this order. It na
 of any workspace, and no language, framework, database or runtime except as an example
 (`rules/prompts.md`, RULE-002).
 
-1. **Evidence.** What each evidence kind holds, in the words of the manifest. Only a file that
-   the agent's assignment lists is evidence. A file that a house standard names is not
-   evidence unless the assignment lists it. Where a house standard contradicts this file, this
-   file applies. A standard may add facts about the workspace's evidence, such as which of two
+1. **Evidence.** What each evidence kind holds, in the words of the manifest. Evidence is a file
+   that a kind in the manifest's `evidence` selects. A writer that reads notes cites the
+   evidence files and lines that the notes cite, never the notes, and takes each file's rank
+   from its kind. A file that a house standard names is not evidence unless a kind selects it.
+   Where a house standard contradicts this file, this file applies. A standard may add facts
+   about the workspace's evidence, such as which of two
    copies is newer or which commit a source snapshot is from. It never changes the ranking, the
    conflict rule, or what counts as evidence.
 2. **Claims.**
    - Every factual claim cites the evidence it rests on (section 6).
    - Where the evidence says nothing, the agent writes `Not established` and never fills the
      gap from general knowledge.
-   - The agent describes the application as it is. In a document that also describes a target
+   - The agent describes the application as it is; source of a target system is not evidence
+     of it. In a document that also describes a target
      system, it uses and cites only the statements about the current application, and never
      presents a target as current behaviour.
    - The agent invents no name, value, rule, screen or flow.
@@ -78,13 +85,20 @@ of any workspace, and no language, framework, database or runtime except as an e
    4. the `prepared` form of `transcripts`;
    5. `documentation`.
 
-   A higher rank prevails over a lower one. The raw form of `screenshots` and `transcripts` is
+   A higher rank prevails over a lower one. A file that two kinds select takes the higher rank.
+   The raw form of `screenshots` and `transcripts` is
    never ranked, because no lens reads it (spec 005, section 3.1).
 4. **Rules per kind.**
    - Source shows what the selected snapshot does. It does not show what is deployed or how a
-     live system is configured; a claim about live state is marked unverified.
-   - A decision record with the status accepted, or its equivalent, ranks as `decisions`. A
-     proposed record is a proposal: it does not show that the decision was built. A superseded
+     live system is configured; a claim about live state is marked unverified. Inside
+     `application-source` or `database-source`, a guide written for agents is not evidence, and
+     other prose, such as a README or a design note, ranks as `documentation`.
+   - A decision record with the status accepted, or with no status, such as a decision-log
+     entry, ranks as `decisions`. A proposed record ranks as `documentation`. A superseded or
+     rejected record is not ranked. An accepted record does not show that the decision is
+     built today: where a prepared screenshot or transcript contradicts it, the agent records an
+     open conflict unless a source citation shows which holds. A proposed record is a proposal:
+     it does not show that the decision was built. A superseded
      or rejected record is history: it explains how the application came to be, and is not
      evidence of its current behaviour.
    - A proposal in documentation does not show that it was built. A claim that it was built
@@ -92,17 +106,22 @@ of any workspace, and no language, framework, database or runtime except as an e
    - A prepared screenshot supports claims about what is visible: screens, fields, labels,
      navigation and layout. It never proves hidden behaviour, data flow or live configuration.
    - A transcript can misrecognise words, names most of all. A file of corrections, conflict
-     resolutions or answered questions amends the transcript claim it names.
+     resolutions or answered questions amends the transcript claim it names; the amended claim
+     replaces the original, and this is not a conflict under section 5.
 5. **Conflicts.** When two sources of the same rank conflict, the agent chooses neither. It
    records both claims with their citations as an open conflict in its document, and goes on
-   with the rest of its work. It never stops the run for a conflict.
+   with the rest of its work. It never stops the run for a conflict. A fact that a standard
+   adds, such as which of two copies is newer, never settles a conflict: the agent records both
+   claims as an open conflict and states the fact beside them.
 6. **Citations.**
    - A citation is a Markdown reference link, `[label][id]`, placed right after the claim. A
      table cites in a column of such links. One claim may carry several.
    - The document ends with a `## Sources` section that defines every `id` once, one per line:
      `[id]: <path>#L<n>` or `[id]: <path>#L<n>-L<m>`. `<path>` is relative to the document
-     that cites it, with `/` as the separator. The line anchor is required for a text file and
-     left out for a file without lines, such as an image, an SVG drawing or a slide deck.
+     that cites it, with `/` as the separator; every space in it is written `%20`, `(` is
+     written `%28` and `)` is written `%29`, and no other character is encoded. The line anchor
+     is left out for images (including `.svg`), PDF files and office documents such as `.pptx`
+     or `.docx`, and required for every other file.
    - A citation never carries a rank: the kind of the cited file gives it (section 3).
 
 ### 3.2 `reveng.yaml`
@@ -145,13 +164,16 @@ Step 3 of spec 006, section 3.1, gains these rules:
 
 - It maps a folder or file of reviewed decision records about the application as `decisions`,
   with `paths` only.
-- It never proposes an entry that selects a decision record about a target system, such as the
-  design of a replacement or a migration. When a folder holds both kinds of record, it selects
+- It never proposes an entry that selects a decision record, a design document or source code
+  wholly about a target system, such as a replacement or a migration. When a folder holds both
+  kinds of record, it selects
   the records about the application, never the whole folder.
 - A document that describes both the current application and a target, such as a design page
   with "as is" and "to be" parts, stays under the kind it already fits.
 - In an existing `reveng.yaml`, an entry under `documentation` that selects only decision
-  records about the application is proposed under `decisions`.
+  records about the application is proposed under `decisions`. When it proposes a `decisions`
+  entry inside a folder that a `documentation` entry selects, it narrows the `documentation`
+  entry so that no file is selected by both.
 - It decides whether a record is about the application or about a target from its name, its
   folder and at most its first 20 lines, as for the other rules of step 3.
 
@@ -160,10 +182,13 @@ that it moved from `documentation` to `decisions`.
 
 ### 3.5 Fixture
 
-`fixture/` gains two files, so that smoke run 2 can show the rules of section 3.4:
+`fixture/` gains two files, so that smoke run 2 can show the first two rules of section 3.4:
 
 - `fixture/evidence/decisions/0001-approval-threshold.md`: an accepted decision record about
-  Brightwater Orders as it is built: orders above a set amount need an approver. Its first lines
+  Brightwater Orders as it is built: every order needs one approval, and an order whose total is
+  over 5,000.00 GBP
+  needs a second approval from a different approver, as `ApprovalService.java` and
+  `approve_order.sql` implement. Its first lines
   give its title and the status `Accepted`.
 - `fixture/evidence/decisions/0002-move-approvals-to-workflow-engine.md`: an accepted decision
   record about a planned replacement of the approval service. Its first lines say that it
@@ -176,7 +201,8 @@ that it moved from `documentation` to `decisions`.
 
 - `skills/reveng-init/SKILL.md`:
   - "Evidence kinds" adds `decisions`, with the meaning in section 3.2;
-  - the manifest example and "Defaults" use the `lenses` of section 3.2;
+  - the manifest example adds `decisions: { paths: [path/to/decisions/] }` under `evidence` and
+    uses the `lenses` of section 3.2; "Defaults" uses the `lenses` of section 3.2;
   - step 3 and step 5 carry the rules of section 3.4.
 - `README.md`:
   - the list of kinds adds `decisions`;
@@ -186,6 +212,8 @@ that it moved from `documentation` to `decisions`.
     a target system are left out.
 - `AGENTS.md`: the Map adds `references/`, "rules that writing agents read in full".
 - `references/evidence-rules.md` follows `rules/prompts.md`, RULE-001 to RULE-003.
+  `rules/coupling.md` gains a rule: the validator's list of kinds and the ranking in
+  `references/evidence-rules.md` change in the same commit.
 
 ## 5. Testing
 
@@ -197,8 +225,8 @@ that it moved from `documentation` to `decisions`.
 - `test/package.test.mjs` fails, and names the cause, when:
   - `references/evidence-rules.md` does not exist;
   - it lacks one of the six sections of section 3.1, by heading;
-  - its ranking section does not name every kind that the validator accepts, except the raw
-    forms it says are never ranked.
+  - its ranking section does not name, in backticks, each of `screenshots`, `transcripts`,
+    `documentation`, `decisions`, `application-source` and `database-source`.
 - Smoke run 2 of spec 005, section 5, with its setup and command unchanged:
 
   ```bash
@@ -212,7 +240,11 @@ that it moved from `documentation` to `decisions`.
   - Each of the four lenses lists `decisions`.
   - The final reply names `evidence/decisions/0002-move-approvals-to-workflow-engine.md` as left
     out because it describes a target.
-- Smoke runs 1, 3 and 4 of spec 005 still pass. Smoke run 3 uses the proposal of the run above.
+- Smoke run 2 again, after writing a valid `reveng.yaml` whose `documentation` lists
+  `evidence/decisions/0001-approval-threshold.md` and `evidence/docs/approval-policy.md`: the
+  proposal lists the decision record under `decisions` and not under `documentation`, and the
+  final reply names it as moved. Smoke runs 1, 3 and 4 of spec 005 still pass. Smoke run 3 uses
+  the proposal of the run above.
 
 ## 6. Accepted risks
 
