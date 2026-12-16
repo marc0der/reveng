@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -513,12 +513,16 @@ describe("doctor manifest check", () => {
     });
 
     test("runs no validator", () => {
-      const scripts = scriptsHoldingValidator("process.exit(1);\n");
+      const scripts = scriptsHoldingValidator(
+        'import { writeFileSync } from "node:fs";\n' +
+          'writeFileSync(new URL("ran", import.meta.url), ""); process.exit(1);\n',
+      );
       const { output } = runDoctorOn(workspaceHolding(READY_MANIFEST), {
         packageRoot: packageRootMissingDependency(),
         scripts,
       });
       assert.doesNotMatch(manifestCheck(output).detail, /manifest\.mjs/);
+      assert.equal(existsSync(join(scripts, "ran")), false);
     });
   });
 
