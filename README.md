@@ -93,12 +93,17 @@ Reveng reads the workspace layout from this file only.
 /skill:reveng-init
 ```
 
-The skill explores the layout of the repository and reads no evidence file in full. It writes a
-proposal to `reveng.proposed.yaml`, shows it with the validator's errors and warnings, and asks
-you to confirm or correct the mapping and to state the focus, the standards and the outputs.
-When you confirm and the validator reports the proposal valid, the skill renames
-`reveng.proposed.yaml` to `reveng.yaml`. It writes no other file. Headless (`pi -p`), it stops
-after the proposal, because nobody answers.
+The skill explores the layout of the repository and reads no evidence file in full. It proposes
+as evidence only what people wrote or recorded about the application, and its source: it leaves
+out guides written for agents, such as `AGENTS.md` files, except a guide inside a source
+directory that it selects whole, and it leaves out analyses, summaries and glossaries derived
+from other evidence. It proposes as standards only files that say how documents are written,
+and a terminology guide only when the guide says it is approved; it names everything it leaves
+out. It writes a proposal to `reveng.proposed.yaml`, shows it with the validator's errors and
+warnings, and asks you to confirm or correct the mapping and to state the focus, the standards
+and the outputs. When you confirm and the validator reports the proposal valid, the skill
+renames `reveng.proposed.yaml` to `reveng.yaml`. It writes no other file. Headless (`pi -p`), it
+stops after the proposal, because nobody answers.
 
 An example:
 
