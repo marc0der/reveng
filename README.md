@@ -99,11 +99,13 @@ out guides written for agents, such as `AGENTS.md` files, except a guide inside 
 directory that it selects whole, and it leaves out analyses, summaries and glossaries derived
 from other evidence. It proposes as standards only files that say how documents are written,
 and a terminology guide only when the guide says it is approved; it names everything it leaves
-out. It writes a proposal to `reveng.proposed.yaml`, shows it with the validator's errors and
-warnings, and asks you to confirm or correct the mapping and to state the focus, the standards
-and the outputs. When you confirm and the validator reports the proposal valid, the skill
-renames `reveng.proposed.yaml` to `reveng.yaml`. It writes no other file. Headless (`pi -p`), it
-stops after the proposal, because nobody answers.
+out. It leaves out decision records, design documents and source code wholly about a target
+system, such as a replacement or a migration, and names each one. It writes a proposal to
+`reveng.proposed.yaml`, shows it with the validator's errors and warnings, and asks you to
+confirm or correct the mapping and to state the focus, the standards and the outputs. When you
+confirm and the validator reports the proposal valid, the skill renames `reveng.proposed.yaml`
+to `reveng.yaml`. It writes no other file. Headless (`pi -p`), it stops after the proposal,
+because nobody answers.
 
 An example:
 
@@ -122,15 +124,17 @@ evidence:
     prepared: [transcripts/*_curated.txt]
   documentation:
     paths: [docs/synectics-documentation/wiki/**]
+  decisions:
+    paths: [docs/adr/]
   application-source:
     paths: [sira-reference/sirawebsite/**, sira-reference/ruleconfigurationservice/**]
   database-source:
     paths: [sira-reference/SiraDatabase/**]
 lenses:
-  domain: [transcripts, documentation, screenshots]
-  interaction: [screenshots, transcripts, documentation]
-  application: [application-source]
-  database: [database-source, application-source]
+  domain: [transcripts, documentation, screenshots, decisions]
+  interaction: [screenshots, transcripts, documentation, decisions]
+  application: [application-source, decisions]
+  database: [database-source, application-source, decisions]
 outputs:
   analyses: reveng/analyses/
   prd: reveng/PRD.md
@@ -141,7 +145,9 @@ outputs:
 - `focus` is optional text that states the scope and the exclusions.
 - `standards` is an optional list of house standards files.
 - `evidence` maps each kind of evidence (`screenshots`, `transcripts`, `documentation`,
-  `application-source` and `database-source`) to its raw `paths`, its `prepared` form, or both.
+  `decisions`, `application-source` and `database-source`) to its raw `paths`, its `prepared`
+  form, or both. `decisions` holds reviewed decision records about the application as it is or
+  was built, such as architecture decision records or a decision log.
   A prepared form is, for example, HTML mockups of screenshots or curated transcripts. Each entry
   is a file, a directory or a glob, relative to the workspace root. A glob supports `*`, `?` and
   `**`.
@@ -150,6 +156,12 @@ outputs:
   has one, and never reads raw screenshots or raw transcripts. An empty list skips the lens.
 - `outputs` names the analyses directory, the PRD file and the features directory. A directory
   ends in `/`.
+
+Every agent that writes an analysis applies `references/evidence-rules.md` in full: the rules
+file ranks evidence by kind, and says how to state a claim, record a conflict and cite a source.
+The agents that write the PRD and the feature specifications apply its rules for claims and
+conflicts. Each writing agent reads the rules file before the `standards` files. Where a house
+standard contradicts the rules file, the rules file applies.
 
 The doctor's `manifest` check runs the validator. It warns when the workspace has no
 `reveng.yaml`, when a lens is not ready, or when the validator warns. It fails when the manifest
