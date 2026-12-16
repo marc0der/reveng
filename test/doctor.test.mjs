@@ -757,7 +757,7 @@ describe("doctor manifest check", () => {
         assert.deepEqual(manifestCheck(output), {
           name: "manifest",
           status: "fail",
-          detail: "manifest.mjs printed no JSON",
+          detail: "manifest.mjs printed no report",
         });
         assert.equal(output.verdict, "blocked");
       });

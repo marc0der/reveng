@@ -171,7 +171,7 @@ function runValidator(request) {
   if (isValidatorReport(report)) {
     return { report };
   }
-  return { failure: stderr || "manifest.mjs printed no JSON" };
+  return { failure: stderr || "manifest.mjs printed no report" };
 }
 
 const describeFinding = ({ field, message }) => `${field}: ${message}`;
