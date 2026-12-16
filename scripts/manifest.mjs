@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
 
 const DEFAULT_MANIFEST = "reveng.yaml";
@@ -244,8 +244,8 @@ function selectFiles(workspace, entry) {
     : filesAt(walkStart(workspace, patternSegments), { visitedPaths: new Set() });
 }
 
-function isInside(realRoot, realPath) {
-  const relation = relative(realRoot, realPath);
+function isInside(root, path) {
+  const relation = relative(root, path);
   return relation !== ".." && !relation.startsWith(`..${sep}`);
 }
 
@@ -343,24 +343,26 @@ function checkPlacements(manifest, workspace, realRoot) {
   });
 }
 
-function workspaceSegments(path) {
+function workspaceSegments(path, workspace) {
   if (isEmptyEntry(path) || isAbsolute(path)) return undefined;
-  const segments = patternSegmentsOf(path);
-  return segments[0] === ".." ? undefined : segments;
+  const resolvedPath = resolve(workspace, path);
+  if (!isInside(workspace, resolvedPath)) return undefined;
+  const relation = relative(workspace, resolvedPath);
+  return relation === "" ? [] : relation.split(sep);
 }
 
-function entryPatterns(entry) {
-  const segments = workspaceSegments(entry);
+function entryPatterns(entry, workspace) {
+  const segments = workspaceSegments(entry, workspace);
   if (segments === undefined) return [];
   return isGlob(segments) ? [segments] : [segments, [...segments, DIRECTORY_WILDCARD]];
 }
 
-function judgedOutputs(outputs) {
+function judgedOutputs(outputs, workspace) {
   if (!isMapping(outputs)) return [];
   return OUTPUT_KEYS.flatMap((key) => {
     const value = outputs[key];
     const wellShaped = typeof value === "string" && value.endsWith(OUTPUT_ENDINGS[key]);
-    const segments = wellShaped ? workspaceSegments(value) : undefined;
+    const segments = wellShaped ? workspaceSegments(value, workspace) : undefined;
     return segments === undefined ? [] : [{ key, segments }];
   });
 }
@@ -374,11 +376,11 @@ function outputOverlapMessage(entry, outputKey) {
   return `${entry} could select a file that reveng writes to outputs.${outputKey}`;
 }
 
-function checkOutputOverlaps(manifest) {
-  const outputs = judgedOutputs(manifest.outputs);
+function checkOutputOverlaps(manifest, workspace) {
+  const outputs = judgedOutputs(manifest.outputs, workspace);
   return entryLists(manifest.evidence).flatMap(({ field, entries }) =>
     entries.flatMap((entry) => {
-      const patterns = entryPatterns(entry);
+      const patterns = entryPatterns(entry, workspace);
       return outputs
         .filter((output) => couldSelectOutput(patterns, output))
         .map(({ key }) => problem(field, outputOverlapMessage(entry, key)));
@@ -433,7 +435,7 @@ function checkManifest(manifest, workspace) {
   }
   if (Object.hasOwn(manifest, "outputs")) errors.push(...checkOutputs(manifest.outputs));
   errors.push(...checkPlacements(manifest, workspace, realRoot));
-  errors.push(...checkOutputOverlaps(manifest));
+  errors.push(...checkOutputOverlaps(manifest, workspace));
   return errors;
 }
 
