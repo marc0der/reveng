@@ -856,9 +856,13 @@ describe("manifest unread kind warning", () => {
   });
 });
 
+function manifestOutputIn(workspace, fields) {
+  writeFileSync(join(workspace, "reveng.yaml"), manifestText({ lenses: NO_LENS_READS, ...fields }));
+  return runValidator(workspace).output;
+}
+
 function manifestOutput(files, fields) {
-  const manifest = manifestText({ lenses: NO_LENS_READS, ...fields });
-  return runManifest({ ...files, "reveng.yaml": manifest }).output;
+  return manifestOutputIn(buildWorkspace(files), fields);
 }
 
 const HIDDEN_DIRECTORIES = { analyses: ".out/analyses/", features: ".out/features/" };
