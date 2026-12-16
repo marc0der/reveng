@@ -206,6 +206,9 @@ that it moved from `documentation` to `decisions`.
   - step 3 and step 5 carry the rules of section 3.4.
 - `README.md`:
   - the list of kinds adds `decisions`;
+  - the manifest example adds `decisions: { paths: [docs/adr/] }` under `evidence` and uses the
+    `lenses` of section 3.2. The path is an assumption: the example of spec 005, section 3.1,
+    names no folder of decision records;
   - it says that writing agents apply `references/evidence-rules.md`, which ranks evidence by
     kind and wins over a house standard that contradicts it;
   - where it describes what `/skill:reveng-init` proposes, it says that decision records about
@@ -244,7 +247,8 @@ that it moved from `documentation` to `decisions`.
   `evidence/decisions/0001-approval-threshold.md` and `evidence/docs/approval-policy.md`: the
   proposal lists the decision record under `decisions` and not under `documentation`, and the
   final reply names it as moved. Smoke runs 1, 3 and 4 of spec 005 still pass. Smoke run 3 uses
-  the proposal of the run above.
+  the proposal of a smoke run 2 that starts with no `reveng.yaml`, as in the first run of this
+  section.
 
 ## 6. Accepted risks
 
