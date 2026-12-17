@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { scanLines, secondLevelHeadings } from "../scripts/lib/markdown.mjs";
+import { scanLines, secondLevelHeadings, splitLines } from "../scripts/lib/markdown.mjs";
 
 function scan(text) {
   return scanLines(text.split("\n"));
@@ -9,6 +9,24 @@ function scan(text) {
 function proseOf(text) {
   return scan(text).map((line) => line.prose);
 }
+
+describe("splitLines", () => {
+  test("splits on LF and keeps a final empty line", () => {
+    assert.deepEqual(splitLines("a\nb\n"), ["a", "b", ""]);
+  });
+
+  test("splits on CRLF and leaves no carriage return behind", () => {
+    assert.deepEqual(splitLines("a\r\nb\r\n"), ["a", "b", ""]);
+  });
+
+  test("keeps a carriage return that is not part of CRLF", () => {
+    assert.deepEqual(splitLines("a\rb\n\r"), ["a\rb", "\r"]);
+  });
+
+  test("gives one empty line for an empty text", () => {
+    assert.deepEqual(splitLines(""), [""]);
+  });
+});
 
 describe("scanLines numbering", () => {
   test("numbers the lines from 1 and keeps their text", () => {

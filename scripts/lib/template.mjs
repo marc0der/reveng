@@ -1,5 +1,5 @@
 import { parseDocument } from "yaml";
-import { scanLines, secondLevelHeadings } from "./markdown.mjs";
+import { scanLines, secondLevelHeadings, splitLines } from "./markdown.mjs";
 
 const FRONTMATTER_FENCE = "---";
 const REQUIRED_KEYS = ["document", "ids"];
@@ -130,7 +130,7 @@ function checkDocumentName(frontmatter, fileName) {
 }
 
 export function parseTemplate(text, fileName) {
-  const { source, body } = splitFrontmatter(text.replace(/\r\n/g, "\n").split("\n"));
+  const { source, body } = splitFrontmatter(splitLines(text));
   const headings = secondLevelHeadings(scanLines(body)).map((heading) => heading.text);
   const template = { document: null, ids: {}, conflictPrefix: null, headings };
   const { frontmatter, problems } = readFrontmatter(source);

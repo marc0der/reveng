@@ -51,6 +51,10 @@ function blankCodeSpans(text) {
   return blanked;
 }
 
+export function splitLines(text) {
+  return text.replace(/\r\n/g, "\n").split("\n");
+}
+
 export function scanLines(lines) {
   let marker;
   let fence;
