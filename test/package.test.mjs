@@ -548,11 +548,12 @@ describe("checkPackage evidence rules", () => {
     assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 3. Ranking`]);
   });
 
-  test("ends the ranking at the next heading when it is the last section", () => {
+  test("reads a last ranking section to the end of the file", () => {
     const copy = copyPackage();
-    const text = `# Evidence rules\n\n${HEADINGS.filter((heading) => heading !== "## 3. Ranking").join("\n\n")}\n\n## 3. Ranking\n\n${KINDS.map((kind) => `\`${kind}\``).join("\n")}\n`;
-    writeFileSync(join(copy, RULES_FILE), text);
-    assert.deepEqual(checkPackage(copy), []);
+    const otherHeadings = HEADINGS.filter((heading) => heading !== "## 3. Ranking").join("\n\n");
+    const ranking = KINDS.filter((kind) => kind !== "decisions").map((kind) => `\`${kind}\``).join("\n");
+    writeFileSync(join(copy, RULES_FILE), `# Evidence rules\n\n${otherHeadings}\n\n## 3. Ranking\n\n${ranking}`);
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: ranking does not name decisions`]);
   });
 });
 
