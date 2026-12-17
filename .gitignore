@@ -11,3 +11,6 @@ PROMPT_retro.md
 ralph.yaml
 ROADMAP.md
 spikes/
+.claude/skills/ralph-config/
+.pi/skills/ralph-config/
+.agents/skills/ralph-config/
