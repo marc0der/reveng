@@ -497,11 +497,13 @@ describe("manifest evidence mapping", () => {
     assertInvalid(output, "evidence.documentation", NO_ENTRIES);
   });
 
-  test("accepts a kind with only paths, only prepared, or both", () => {
-    for (const kind of [{ paths: ["a/"] }, { prepared: ["a/"] }, { paths: [], prepared: ["a/"] }]) {
-      assert.deepEqual(withEvidence({ documentation: kind }).errors, []);
-    }
-  });
+  for (const kindName of ["documentation", "decisions"]) {
+    test(`accepts a ${kindName} kind with only paths, only prepared, or both`, () => {
+      for (const kind of [{ paths: ["a/"] }, { prepared: ["a/"] }, { paths: [], prepared: ["a/"] }]) {
+        assert.deepEqual(withEvidence({ [kindName]: kind }, { ...NO_LENS_READS, domain: [kindName] }).errors, []);
+      }
+    });
+  }
 
   test("reports a kind with a wrong-typed paths once, not also as without entries", () => {
     const output = withEvidence({ documentation: { paths: "a/" } });
