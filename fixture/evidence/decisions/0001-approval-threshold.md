@@ -10,4 +10,5 @@ Every order needs one approval. An order whose total is over 5,000.00 GBP needs 
 
 ## Implementation
 
-`ApprovalService.java` counts the approvals and checks the approver. `approve_order.sql` records each approval in the database.
+`ApprovalService.java` gives the number of approvals that an order needs, and passes each decision to the `approve_order` function.
+`approve_order.sql` counts the approvals, checks each approver and records each approval in the database.
