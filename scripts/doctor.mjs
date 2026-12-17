@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadMermaidParser } from "./lib/mermaid.mjs";
+import { runManifestValidator } from "./lib/manifest-validator.mjs";
 
 function checkPackage(request) {
   try {
@@ -159,38 +159,6 @@ async function checkMermaid(request, dependencies) {
 const MANIFEST_FILE = "reveng.yaml";
 const MAXIMUM_REPORTED_ERRORS = 3;
 
-function isValidatorReport(value) {
-  return (
-    Array.isArray(value?.errors) &&
-    Array.isArray(value.warnings) &&
-    typeof value.lenses === "object" &&
-    value.lenses !== null
-  );
-}
-
-function runValidator(request) {
-  const result = spawnSync(process.execPath, [join(request.scripts, "manifest.mjs")], {
-    input: JSON.stringify({ workspace: request.workspace }),
-    encoding: "utf8",
-  });
-  if (result.error !== undefined) {
-    return { failure: result.error.message };
-  }
-  const stderr = result.stderr.trim();
-  if (result.status !== 0) {
-    const exit = result.signal ?? `status ${result.status}`;
-    return { failure: stderr || `manifest.mjs exited with ${exit}` };
-  }
-  let report;
-  try {
-    report = JSON.parse(result.stdout);
-  } catch {}
-  if (isValidatorReport(report)) {
-    return { report };
-  }
-  return { failure: stderr || "manifest.mjs printed no report" };
-}
-
 const describeFinding = ({ field, message }) => `${field}: ${message}`;
 
 function checkManifest(request, dependencies) {
@@ -204,7 +172,9 @@ function checkManifest(request, dependencies) {
     if (!hasManifest) {
       return named("warn", `no ${MANIFEST_FILE}; run /skill:reveng-init`);
     }
-    const { report, failure } = runValidator(request);
+    const { report, failure } = runManifestValidator(request.scripts, {
+      workspace: request.workspace,
+    });
     if (failure !== undefined) {
       return named("fail", failure);
     }
