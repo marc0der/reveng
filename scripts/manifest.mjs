@@ -29,6 +29,7 @@ const LENS_NAMES = ["domain", "interaction", "application", "database"];
 const OUTPUT_ENDINGS = { analyses: "/", prd: ".md", features: "/" };
 const OUTPUT_KEYS = Object.keys(OUTPUT_ENDINGS);
 const FILE_OUTPUT_KEY = "prd";
+const ATTEMPTS_DIRECTORY = ".attempts";
 const SUPPORTED_VERSION = 1;
 
 function problem(field, message) {
@@ -245,19 +246,29 @@ function entryPatterns(entry, workspace) {
   return isGlob(segments) ? [segments] : [segments, [...segments, DIRECTORY_WILDCARD]];
 }
 
+function outputPlaces(key, segments) {
+  if (key !== FILE_OUTPUT_KEY) return [{ segments, couldSelect: couldMatchBelow }];
+  const attemptsSegments = [...segments.slice(0, -1), ATTEMPTS_DIRECTORY];
+  return [
+    { segments, couldSelect: matchSegments },
+    { segments: attemptsSegments, couldSelect: couldMatchBelow },
+  ];
+}
+
 function judgedOutputs(outputs, workspace) {
   if (!isMapping(outputs)) return [];
   return OUTPUT_KEYS.flatMap((key) => {
     const value = outputs[key];
     const wellShaped = typeof value === "string" && value.endsWith(OUTPUT_ENDINGS[key]);
     const segments = wellShaped ? workspaceSegments(value, workspace) : undefined;
-    return segments === undefined ? [] : [{ key, segments }];
+    return segments === undefined ? [] : [{ key, places: outputPlaces(key, segments) }];
   });
 }
 
-function couldSelectOutput(patterns, { key, segments }) {
-  const couldSelect = key === FILE_OUTPUT_KEY ? matchSegments : couldMatchBelow;
-  return patterns.some((pattern) => couldSelect(pattern, segments));
+function couldSelectOutput(patterns, { places }) {
+  return places.some(({ segments, couldSelect }) =>
+    patterns.some((pattern) => couldSelect(pattern, segments)),
+  );
 }
 
 function outputOverlapMessage(entry, outputKey) {
