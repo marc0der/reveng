@@ -487,6 +487,10 @@ function problemsOf(result) {
   return result.output.problems;
 }
 
+function problemsOfCheck(result, check) {
+  return problemsOf(result).filter((problem) => problem.check === check);
+}
+
 function checksAndLines(result) {
   return problemsOf(result).map((problem) => `${problem.check}:${problem.line}`);
 }
@@ -611,7 +615,7 @@ describe("contract script frontmatter check", () => {
 describe("contract script heading check", () => {
   test("reports a missing heading at line 0, quoting it", () => {
     const result = runText(changeValid(`${FLOWS}\n\n`, ""));
-    assert.deepEqual(problemsOf(result), [
+    assert.deepEqual(problemsOfCheck(result, "heading"), [
       { line: 0, check: "heading", message: `missing heading "${FLOWS}"` },
     ]);
   });
@@ -649,7 +653,7 @@ describe("contract script heading check", () => {
       const text = changeValid(`${ITEMS}\n`, `${renamed}\n`);
       const quoted = JSON.stringify(renamed);
       assert.deepEqual(
-        problemsOf(runText(text)).map((problem) => [problem.line, problem.message]),
+        problemsOfCheck(runText(text), "heading").map((problem) => [problem.line, problem.message]),
         [
           [0, `missing heading "${ITEMS}"`],
           [
@@ -934,6 +938,428 @@ describe("contract script placeholder check", () => {
   });
 });
 
+describe("contract script id check", () => {
+  const ITEM_ROW = "| ITM-001 | Order | [order notes][notes] |";
+  const FLOW_HEADING = "### FLW-001: Approve an order";
+  const CONFLICT_ROW = validDocument.split("\n").find((line) => line.startsWith("| SCN-001 |"));
+  const SUMMARY_TEXT = validDocument.split("\n")[SUMMARY_LINE - 1];
+
+  function idProblem(line, message) {
+    return { line, check: "id", message };
+  }
+
+  const outside = (id, section) => `${id} is defined outside ${JSON.stringify(section)}: define it there`;
+  const again = (id, first) => `${id} is defined again: its first definition is on line ${first}`;
+  const inRow = (id, prefix) =>
+    `${id} is defined in a table row: define each ${prefix} item with a ### heading`;
+  const renumber = (id, next) =>
+    `${id} should be ${next}: number each prefix from 001 in definition order, without gaps`;
+  const undefinedReference = (id) =>
+    `${id} is referenced but not defined: define it, or correct the reference`;
+  const notConflict = (prefix) =>
+    `a row of "## Open conflicts" does not start with a ${prefix} ID: give each conflict one`;
+  const NO_ROW = '"## Open conflicts" has no row: write only None found. when the document has no open conflict';
+
+  const itemRow = (id) => `| ${id} | Item | [item notes][notes] |`;
+
+  describe("definitions", () => {
+    test("accepts rows and ### headings that define items in order, with references that resolve", () => {
+      const text = withLine(
+        SUMMARY_LINE,
+        "Items ITM-001 to ITM-003, flow FLW-001 and conflict SCN-001 matter ([notes][notes]).",
+      )
+        .replace(
+          ITEM_ROW,
+          `${ITEM_ROW}\n| ITM-002 | Customer, after ITM-001 | [customer notes][notes] |\n\n### ITM-003: Invoice\n\nAfter ITM-002 ([invoice notes][notes]).`,
+        )
+        .replace("  A[Submitted order] --> B[Approved order]", "  A[Submitted order] --> B[Approved order]\n  B --> C[ITM-002]");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("accepts a row of the Items table whose first cell is no ID", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n| Notes | Orders are not archived | [notes][notes] |`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("reads an indented ### heading as a definition", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n\n   ### ITM-002: Invoice\n\n[invoice notes][notes]`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("reports an item defined in a section after its own", () => {
+      const row = itemRow("ITM-002");
+      const text = changeValid(`${FLOWS}\n\n`, `${FLOWS}\n\n${row}\n\n`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, row), outside("ITM-002", ITEMS)),
+      ]);
+    });
+
+    test("reports a flow defined under the Items heading", () => {
+      const text = changeValid(FLOW_HEADING, "### FLW-002: Approve an order").replace(
+        ITEM_ROW,
+        `${ITEM_ROW}\n\n### FLW-001: Cancel an order\n\n[cancel notes][notes]`,
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, "### FLW-001: Cancel an order"), outside("FLW-001", FLOWS)),
+      ]);
+    });
+
+    test("reports a conflict defined outside the Open conflicts heading", () => {
+      const row = CONFLICT_ROW.replace("SCN-001", "SCN-002");
+      const text = changeValid(CONFLICT_ROW, row).replace(ITEM_ROW, `${ITEM_ROW}\n${itemRow("SCN-001")}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, itemRow("SCN-001")), outside("SCN-001", OPEN_CONFLICTS)),
+      ]);
+    });
+
+    test("reports an item defined above the first ## heading", () => {
+      const text = changeValid("# Sample analysis\n", `# Sample analysis\n${itemRow("ITM-001")}\n`).replace(
+        ITEM_ROW,
+        itemRow("ITM-002"),
+      );
+      assert.deepEqual(problemsOf(runText(text)), [idProblem(2, outside("ITM-001", ITEMS))]);
+    });
+
+    test("reports an item under a renamed heading as outside the heading the template names", () => {
+      const text = changeValid(`${ITEMS}\n`, "## 2. Item\n");
+      assert.deepEqual(problemsOfCheck(runText(text), "id"), [
+        idProblem(lineNumberOf(text, ITEM_ROW), outside("ITM-001", ITEMS)),
+      ]);
+    });
+
+    test("reports a repeated definition at the repeat, naming the first line", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n${ITEM_ROW}`);
+      const [first, second] = lineNumbersOf(text, ITEM_ROW);
+      assert.deepEqual(problemsOf(runText(text)), [idProblem(second, again("ITM-001", first))]);
+    });
+
+    test("reports a repeat that is defined by a heading after a row", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n\n### ITM-001: Order again\n\n[notes][notes]`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, "### ITM-001: Order again"), again("ITM-001", lineNumberOf(text, ITEM_ROW))),
+      ]);
+    });
+
+    test("leaves the numbering to the first definition of each item", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n${ITEM_ROW}\n${itemRow("ITM-002")}`);
+      const [first, repeat] = lineNumbersOf(text, ITEM_ROW);
+      assert.deepEqual(problemsOf(runText(text)), [idProblem(repeat, again("ITM-001", first))]);
+    });
+
+    test("reports a table row that defines an item of a diagram prefix", () => {
+      const row = itemRow("FLW-002");
+      const text = changeValid(`\`\`\`\n\n${OPEN_CONFLICTS}`, `\`\`\`\n\n${row}\n\n${OPEN_CONFLICTS}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, row), inRow("FLW-002", "FLW")),
+      ]);
+    });
+
+    test("reports a definition once for each of its faults, in the order of the faults", () => {
+      const row = itemRow("FLW-001");
+      const text = changeValid(FLOW_HEADING, "### FLW-002: Approve an order").replace(
+        ITEM_ROW,
+        `${ITEM_ROW}\n${row}`,
+      );
+      const line = lineNumberOf(text, row);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(line, outside("FLW-001", FLOWS)),
+        idProblem(line, inRow("FLW-001", "FLW")),
+      ]);
+    });
+  });
+
+  describe("numbering", () => {
+    test("reports an item that sits above the item it follows in number", () => {
+      const text = changeValid(ITEM_ROW, `${itemRow("ITM-002")}\n${itemRow("ITM-001")}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, itemRow("ITM-002")), renumber("ITM-002", "ITM-001")),
+        idProblem(lineNumberOf(text, itemRow("ITM-001")), renumber("ITM-001", "ITM-002")),
+      ]);
+    });
+
+    test("reports an item that skips a number", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n${itemRow("ITM-003")}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, itemRow("ITM-003")), renumber("ITM-003", "ITM-002")),
+      ]);
+    });
+
+    test("reports every item after a gap", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n${itemRow("ITM-003")}\n${itemRow("ITM-004")}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, itemRow("ITM-003")), renumber("ITM-003", "ITM-002")),
+        idProblem(lineNumberOf(text, itemRow("ITM-004")), renumber("ITM-004", "ITM-003")),
+      ]);
+    });
+
+    for (const first of ["ITM-002", "ITM-000"]) {
+      test(`reports a first item numbered ${first}`, () => {
+        const text = changeValid(ITEM_ROW, itemRow(first));
+        assert.deepEqual(problemsOf(runText(text)), [
+          idProblem(lineNumberOf(text, itemRow(first)), renumber(first, "ITM-001")),
+        ]);
+      });
+    }
+
+    test("counts the rows and the headings of one prefix together", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n\n### ITM-003: Invoice\n\n[invoice notes][notes]`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, "### ITM-003: Invoice"), renumber("ITM-003", "ITM-002")),
+      ]);
+    });
+
+    test("numbers each prefix on its own", () => {
+      const text = changeValid(FLOW_HEADING, "### FLW-002: Approve an order");
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, "### FLW-002: Approve an order"), renumber("FLW-002", "FLW-001")),
+      ]);
+    });
+  });
+
+  describe("references", () => {
+    test("reports a mention of an item that no definition names, at its line", () => {
+      const text = withLine(SUMMARY_LINE, `${SUMMARY_TEXT} Also ITM-009.`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(SUMMARY_LINE, undefinedReference("ITM-009")),
+      ]);
+    });
+
+    test("reports each mention of one line, in the order they stand", () => {
+      const text = withLine(SUMMARY_LINE, "ITM-008, ITM-001 and ITM-009 ([notes][notes]).");
+      assert.deepEqual(
+        problemsOf(runText(text)).map((problem) => problem.message),
+        [undefinedReference("ITM-008"), undefinedReference("ITM-009")],
+      );
+    });
+
+    test("reports a mention beside a punctuation mark", () => {
+      for (const mention of ["(ITM-009)", "ITM-009,", "ITM-009.", '"ITM-009"', "**ITM-009**", "[ITM-009](x)"]) {
+        const text = withLine(SUMMARY_LINE, `See ${mention} ([notes][notes]).`);
+        assert.deepEqual(checksAndLines(runText(text)), [`id:${SUMMARY_LINE}`], mention);
+      }
+    });
+
+    test("reports a mention in another cell of a defining row", () => {
+      const text = changeValid(ITEM_ROW, "| ITM-001 | After ITM-009 | [order notes][notes] |");
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, "| ITM-001 | After ITM-009 | [order notes][notes] |"), undefinedReference("ITM-009")),
+      ]);
+    });
+
+    test("reports a mention in a heading below the defining ### heading", () => {
+      const text = changeValid(FLOW_HEADING, `${FLOW_HEADING}\n\n#### Detail of ITM-009`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, "#### Detail of ITM-009"), undefinedReference("ITM-009")),
+      ]);
+    });
+
+    test("reports a mention in a mermaid block, and none of a defined item there", () => {
+      const text = changeValid(
+        "  A[Submitted order] --> B[Approved order]",
+        "  A[Submitted order] --> B[Approved order]\n  B --> C[ITM-001]\n  B --> D[ITM-009]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, "  B --> D[ITM-009]"), undefinedReference("ITM-009")),
+      ]);
+    });
+
+    test("skips a mention in a fenced block of another kind and in a code span", () => {
+      const text = withLine(
+        SUMMARY_LINE,
+        "Write `ITM-009` and ``ITM-008``.\n\n```text\nITM-007\n```\n\n~~~\nITM-006\n~~~\n\n~~~mermaid-like\nITM-005\n~~~",
+      );
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("skips a mention that is part of a longer word or number", () => {
+      const text = withLine(
+        SUMMARY_LINE,
+        "Not IDs: XITM-009, ITMX-009, xITM-009, 9ITM-009, ITM-0099, ITM-09, ITM-009x, itm-009, ABCDE-009 ([notes][notes]).",
+      );
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("skips a mention with the prefix of another template", () => {
+      const text = withLine(SUMMARY_LINE, "Rule BR-001 and screen SCR-002 ([notes][notes]).");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("resolves a mention to an item defined below it, and one defined in the wrong section", () => {
+      const row = itemRow("ITM-002");
+      const text = withLine(SUMMARY_LINE, "See ITM-002 ([notes][notes]).").replace(
+        `${FLOWS}\n\n`,
+        `${FLOWS}\n\n${row}\n\n`,
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, row), outside("ITM-002", ITEMS)),
+      ]);
+    });
+
+    for (const [name, heading] of [
+      ["a #### heading", "#### ITM-002: Invoice"],
+      ["a ### heading without a colon", "### ITM-002 Invoice"],
+      ["a ### heading with a space before the colon", "### ITM-002 : Invoice"],
+      ["a ### heading with text before the ID", "### Item ITM-002: Invoice"],
+    ]) {
+      test(`reads ${name} as a mention, not as a definition`, () => {
+        const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n\n${heading}`);
+        assert.deepEqual(problemsOf(runText(text)), [
+          idProblem(lineNumberOf(text, heading), undefinedReference("ITM-002")),
+        ]);
+      });
+    }
+
+    for (const [name, row] of [
+      ["a first cell with other text", "| ITM-002 and more | x | [notes][notes] |"],
+      ["a row without a leading bar", "ITM-002 | x | [notes][notes] |"],
+      ["an ID in a later cell", "| Invoice | ITM-002 | [notes][notes] |"],
+      ["bold text around the ID", "| **ITM-002** | x | [notes][notes] |"],
+    ]) {
+      test(`reads a row with ${name} as a mention, not as a definition`, () => {
+        const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n${row}`);
+        assert.deepEqual(problemsOf(runText(text)), [
+          idProblem(lineNumberOf(text, row), undefinedReference("ITM-002")),
+        ]);
+      });
+    }
+
+    test("skips a definition inside a fenced block and inside a code span", () => {
+      const text = changeValid(
+        ITEM_ROW,
+        `${ITEM_ROW}\n\n\`\`\`text\n| ITM-007 | x |\n### ITM-008: x\n\`\`\`\n\n| \`ITM-009\` | x | [notes][notes] |`,
+      );
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+  });
+
+  describe("template prefixes", () => {
+    function renamedPrefixes(text) {
+      return text.replaceAll("ITM", "ABC").replaceAll("SCN", "DCN");
+    }
+
+    const template = writeTemplate(renamedPrefixes(sample));
+
+    function runPrefixed(text) {
+      return runText(text, { template });
+    }
+
+    test("checks the prefixes the template declares", () => {
+      assert.deepEqual(problemsOf(runPrefixed(renamedPrefixes(validDocument))), []);
+    });
+
+    test("reports a mention of a declared prefix and skips the prefixes of the sample", () => {
+      const text = withLine(
+        SUMMARY_LINE,
+        "Items ABC-009, ITM-009 and SCN-009 ([notes][notes]).",
+        renamedPrefixes(validDocument),
+      );
+      assert.deepEqual(
+        problemsOf(runPrefixed(text)).map((problem) => [problem.line, problem.message]),
+        [[SUMMARY_LINE, undefinedReference("ABC-009")]],
+      );
+    });
+
+    test("asks the rows of Open conflicts for the conflict prefix of the template", () => {
+      const row = "| SCN-001 | x ([notes][notes]) | y ([screen][screen]) |";
+      const text = renamedPrefixes(validDocument).replace("| DCN-001 |", `${row}\n| DCN-001 |`);
+      assert.deepEqual(problemsOf(runPrefixed(text)), [
+        idProblem(lineNumberOf(text, row), notConflict("DCN")),
+      ]);
+    });
+  });
+
+  describe("open conflicts section", () => {
+    const TABLE_START = "| ID | Claim A | Claim B |";
+
+    function withOpenConflicts(body) {
+      const before = validDocument.slice(0, validDocument.indexOf(`${OPEN_CONFLICTS}\n`));
+      const after = validDocument.slice(validDocument.indexOf(`${SOURCES}\n`));
+      return `${before}${OPEN_CONFLICTS}\n\n${body}\n\n${after}`;
+    }
+
+    test("accepts a delimiter row with alignment colons and without a closing bar", () => {
+      const text = changeValid("|----|---------|---------|", "|:--|:-:|--:");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("accepts the section that holds only None found.", () => {
+      for (const body of ["None found.", "\n\nNone found.  \n"]) {
+        assert.deepEqual(problemsOf(runText(withOpenConflicts(body))), [], JSON.stringify(body));
+      }
+    });
+
+    test("reports a row whose first cell is no conflict ID, at the row", () => {
+      const row = "| Two buttons | One clerk ([notes][notes]). | Two buttons ([screen][screen]). |";
+      const text = changeValid(CONFLICT_ROW, `${CONFLICT_ROW}\n${row}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, row), notConflict("SCN")),
+      ]);
+    });
+
+    test("reports a row that mentions a conflict ID in a later cell", () => {
+      const row = "| Two buttons | After SCN-001 ([notes][notes]). | Two buttons ([screen][screen]). |";
+      const text = changeValid(CONFLICT_ROW, `${CONFLICT_ROW}\n${row}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, row), notConflict("SCN")),
+      ]);
+    });
+
+    test("reports a row that defines an item of another prefix as outside its section and as no conflict", () => {
+      const row = "| ITM-002 | x ([notes][notes]). | y ([screen][screen]). |";
+      const text = changeValid(CONFLICT_ROW, `${CONFLICT_ROW}\n${row}`);
+      const line = lineNumberOf(text, row);
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(line, outside("ITM-002", ITEMS)),
+        idProblem(line, notConflict("SCN")),
+      ]);
+    });
+
+    test("reports each row of a second table", () => {
+      const row = "| Two buttons | One clerk ([notes][notes]). | Two buttons ([screen][screen]). |";
+      const text = changeValid(
+        CONFLICT_ROW,
+        `${CONFLICT_ROW}\n\n${TABLE_START}\n|----|----|----|\n${row}\n| SCN-002 | a | b |`,
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, row), notConflict("SCN")),
+      ]);
+    });
+
+    test("reports a section of prose without a row at its heading", () => {
+      const text = withOpenConflicts("The clerk and the screen disagree.");
+      assert.deepEqual(problemsOf(runText(text)), [
+        idProblem(lineNumberOf(text, OPEN_CONFLICTS), NO_ROW),
+      ]);
+    });
+
+    for (const [name, body] of [
+      ["Not established", "Not established"],
+      ["None found. with prose", "None found.\n\nThe clerk and the screen disagree."],
+      ["None found. twice", "None found.\n\nNone found."],
+      ["None found. with other words", "None found here."],
+      ["a ### heading", "### SCN-001: Two buttons\n\n[notes][notes] [screen][screen]"],
+      ["a fenced block", "```text\nNone found.\n```"],
+    ]) {
+      test(`reports a section that holds ${name} and no row`, () => {
+        const text = withOpenConflicts(body);
+        assert.deepEqual(problemsOf(runText(text)), [
+          idProblem(lineNumberOf(text, OPEN_CONFLICTS), NO_ROW),
+        ]);
+      });
+    }
+
+    test("reports an empty section once, as an empty section", () => {
+      const text = withOpenConflicts("");
+      assert.deepEqual(checksAndLines(runText(text)), [`heading:${lineNumberOf(text, OPEN_CONFLICTS)}`]);
+    });
+
+    test("asks no ID of the rows of another section", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n| Notes | None | [notes][notes] |`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+  });
+});
+
 describe("contract script problem order", () => {
   test("lists the problems in line order, not in the order the checks found them", () => {
     const body = changeValid(`${FLOWS}\n\n`, "").replace("The sample", "{{ The sample");
@@ -942,6 +1368,7 @@ describe("contract script problem order", () => {
       "heading:0",
       "frontmatter:1",
       `placeholder:${SUMMARY_LINE + 1}`,
+      `id:${lineNumberOf(text, "### FLW-001: Approve an order")}`,
       `heading:${lineNumberOf(text, "## 4. Notes")}`,
     ]);
   });

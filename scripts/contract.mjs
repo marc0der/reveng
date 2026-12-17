@@ -11,6 +11,13 @@ const OPTIONAL_STRING_FIELDS = ["manifest", "promote", "package"];
 const CITE_FORMS = ["kinds", "files"];
 const FRONTMATTER_FENCE = "---";
 const PLACEHOLDER_MARKER = /\{\{|\}\}|<!--/g;
+const OPEN_CONFLICTS_HEADING = "## Open conflicts";
+const NO_CONFLICTS = "None found.";
+const ID_MENTION = /(?<![A-Za-z0-9])([A-Z]{2,4})-(\d{3})(?![A-Za-z0-9])/g;
+const TABLE_ROW = /^ {0,3}\|/;
+const TABLE_ROW_ID = /^ {0,3}\|[ \t]*([A-Z]{2,4})-(\d{3})[ \t]*(?:\||$)/;
+const HEADING_ID = /^ {0,3}###[ \t]+([A-Z]{2,4})-(\d{3}):/;
+const DELIMITER_ROW = /^ {0,3}\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 
 function isMapping(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -170,10 +177,14 @@ function checkHeadings(headings, templateHeadings) {
   return problems;
 }
 
+function sectionBody(lines, headings, index) {
+  const next = headings[index + 1];
+  return lines.slice(headings[index].line, next === undefined ? lines.length : next.line - 1);
+}
+
 function checkEmptySections(lines, headings) {
   return headings.flatMap((heading, index) => {
-    const next = headings[index + 1];
-    const body = lines.slice(heading.line, next === undefined ? lines.length : next.line - 1);
+    const body = sectionBody(lines, headings, index);
     if (body.some((line) => line.text.trim() !== "")) return [];
     const quoted = JSON.stringify(heading.text);
     const message = `empty section ${quoted}: write its content, or None found. or Not established`;
@@ -191,6 +202,133 @@ function checkPlaceholders(lines) {
   );
 }
 
+function idProblem(line, message) {
+  return documentProblem("id", line, message);
+}
+
+function sectionOfEachLine(lines, headings) {
+  const headingTexts = new Map(headings.map(({ line, text }) => [line, text]));
+  let current;
+  return lines.map(({ number }) => {
+    current = headingTexts.get(number) ?? current;
+    return current;
+  });
+}
+
+function definitionIn(line, prefixes) {
+  const row = TABLE_ROW_ID.exec(line.prose);
+  const match = row ?? HEADING_ID.exec(line.prose);
+  if (match === null || !prefixes.has(match[1])) return undefined;
+  const id = `${match[1]}-${match[2]}`;
+  return {
+    id,
+    prefix: match[1],
+    number: Number(match[2]),
+    line: line.number,
+    kind: row === null ? "heading" : "row",
+  };
+}
+
+function collectDefinitions(lines, prefixes) {
+  return lines.flatMap((line) => definitionIn(line, prefixes) ?? []);
+}
+
+function checkDefinitions(definitions, sections, declared) {
+  const firstLines = new Map();
+  const counts = new Map();
+  return definitions.flatMap(({ id, prefix, number, line, kind }) => {
+    const { section, diagram } = declared[prefix];
+    const problems = [];
+    if (sections[line - 1] !== section) {
+      problems.push(idProblem(line, `${id} is defined outside ${JSON.stringify(section)}: define it there`));
+    }
+    if (firstLines.has(id)) {
+      const message = `${id} is defined again: its first definition is on line ${firstLines.get(id)}`;
+      problems.push(idProblem(line, message));
+    } else {
+      firstLines.set(id, line);
+      const expected = (counts.get(prefix) ?? 0) + 1;
+      counts.set(prefix, expected);
+      if (number !== expected) {
+        const next = `${prefix}-${String(expected).padStart(3, "0")}`;
+        const message = `${id} should be ${next}: number each prefix from 001 in definition order, without gaps`;
+        problems.push(idProblem(line, message));
+      }
+    }
+    if (diagram && kind === "row") {
+      const message = `${id} is defined in a table row: define each ${prefix} item with a ### heading`;
+      problems.push(idProblem(line, message));
+    }
+    return problems;
+  });
+}
+
+function referenceText(line) {
+  return line.fence?.info === "mermaid" ? line.text : line.prose;
+}
+
+function checkReferences(lines, definitions, prefixes) {
+  const defined = new Set(definitions.map(({ id }) => id));
+  return lines.flatMap((line) =>
+    [...referenceText(line).matchAll(ID_MENTION)]
+      .filter((mention) => prefixes.has(mention[1]) && !defined.has(mention[0]))
+      .map((mention) => {
+        const message = `${mention[0]} is referenced but not defined: define it, or correct the reference`;
+        return idProblem(line.number, message);
+      }),
+  );
+}
+
+function isDelimiterRow(line) {
+  return line !== undefined && DELIMITER_ROW.test(line.prose);
+}
+
+function isTableRow(line) {
+  return line !== undefined && TABLE_ROW.test(line.prose);
+}
+
+function bodyRows(section) {
+  return section.filter((line, index) => {
+    if (!isTableRow(line)) return false;
+    const isHeader = isDelimiterRow(section[index + 1]);
+    const isDelimiter = isDelimiterRow(line) && isTableRow(section[index - 1]);
+    return !isHeader && !isDelimiter;
+  });
+}
+
+function checkConflictSection(heading, section, conflictPrefix) {
+  const rows = bodyRows(section);
+  if (rows.length > 0) {
+    return rows
+      .filter((row) => TABLE_ROW_ID.exec(row.prose)?.[1] !== conflictPrefix)
+      .map((row) => {
+        const message = `a row of ${JSON.stringify(heading.text)} does not start with a ${conflictPrefix} ID: give each conflict one`;
+        return idProblem(row.number, message);
+      });
+  }
+  const content = section.filter((line) => line.text.trim() !== "");
+  if (content.length === 0 || (content.length === 1 && content[0].text.trim() === NO_CONFLICTS)) return [];
+  const message = `${JSON.stringify(heading.text)} has no row: write only ${NO_CONFLICTS} when the document has no open conflict`;
+  return [idProblem(heading.line, message)];
+}
+
+function checkConflictSections(lines, headings, conflictPrefix) {
+  return headings.flatMap((heading, index) => {
+    if (heading.text !== OPEN_CONFLICTS_HEADING) return [];
+    return checkConflictSection(heading, sectionBody(lines, headings, index), conflictPrefix);
+  });
+}
+
+function checkIds(lines, headings, template) {
+  const prefixes = new Set(Object.keys(template.ids));
+  const definitions = collectDefinitions(lines, prefixes);
+  return [
+    ...checkDefinitions(definitions, sectionOfEachLine(lines, headings), template.ids),
+    ...checkReferences(lines, definitions, prefixes),
+    ...checkConflictSections(lines, headings, template.conflictPrefix),
+  ];
+}
+
 function checkDocument(documentText, template) {
   const lines = scanLines(splitLines(documentText));
   const headings = secondLevelHeadings(lines);
@@ -199,6 +337,7 @@ function checkDocument(documentText, template) {
     ...checkHeadings(headings, template.headings),
     ...checkEmptySections(lines, headings),
     ...checkPlaceholders(lines),
+    ...checkIds(lines, headings, template),
   ];
 }
 
