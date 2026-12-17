@@ -826,7 +826,7 @@ describe("contract script empty section check", () => {
   test("keeps a section whole across the ### headings inside it", () => {
     const text = changeValid(
       "### FLW-001: Approve an order\n",
-      "### FLW-001: Approve an order\n\n### Detail\n\n",
+      "### FLW-001: Approve an order\n\nCited ([approval notes][notes]).\n\n### Detail\n\n",
     );
     assert.deepEqual(problemsOf(runText(text)), []);
   });
@@ -889,11 +889,12 @@ describe("contract script placeholder check", () => {
 
   test("reports each marker of an unfilled template, and none inside its fenced block", () => {
     const body = sample.replace(/^---\n[\s\S]*?\n---\n/, "");
-    const reported = checksAndLines(runText(body));
+    const reported = problemsOfCheck(runText(body), "placeholder").map(
+      (problem) => `placeholder:${problem.line}`,
+    );
     const intro = "<!-- A template for the tests of the contract script. Copy this body and fill it in. -->";
     const summary = "{{ One paragraph that says what the application does. }}";
     const diagram = "  A[{{ start }}] --> B[{{ end }}]";
-    assert.ok(reported.every((entry) => entry.startsWith("placeholder:")));
     assert.ok(reported.includes(`placeholder:${lineNumberOf(body, intro)}`));
     assert.ok(reported.includes(`placeholder:${lineNumberOf(body, summary)}`));
     assert.ok(!reported.includes(`placeholder:${lineNumberOf(body, diagram)}`));
@@ -1318,7 +1319,7 @@ describe("contract script id check", () => {
       const row = "| Two buttons | One clerk ([notes][notes]). | Two buttons ([screen][screen]). |";
       const text = changeValid(
         CONFLICT_ROW,
-        `${CONFLICT_ROW}\n\n${TABLE_START}\n|----|----|----|\n${row}\n| SCN-002 | a | b |`,
+        `${CONFLICT_ROW}\n\n${TABLE_START}\n|----|----|----|\n${row}\n| SCN-002 | a ([notes][notes]) | b ([screen][screen]) |`,
       );
       assert.deepEqual(problemsOf(runText(text)), [
         idProblem(lineNumberOf(text, row), notConflict("SCN")),
@@ -1355,6 +1356,319 @@ describe("contract script id check", () => {
 
     test("asks no ID of the rows of another section", () => {
       const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n| Notes | None | [notes][notes] |`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+  });
+});
+
+describe("contract script item citation check", () => {
+  const ITEM_ROW = "| ITM-001 | Order | [order notes][notes] |";
+  const FLOW_HEADING = "### FLW-001: Approve an order";
+  const FLOW_CITATION = "A clerk approves each submitted order ([approval notes][notes]).";
+  const CONFLICT_ROW = validDocument.split("\n").find((line) => line.startsWith("| SCN-001 |"));
+  const TWO_CITATIONS = "| SCN-001 | One clerk ([notes][notes]). | Two buttons ([screen][screen]). |";
+
+  function citationProblem(line, message) {
+    return { line, check: "citation", message };
+  }
+
+  const noCitation = (id) =>
+    `${id} has no citation: cite it with [label][id], or write Not established`;
+  const conflictCitations = (count) =>
+    `a row of "## Open conflicts" holds ${count} of the 2 citations it needs: cite each claim`;
+
+  describe("table rows", () => {
+    test("accepts the valid document, whose rows and headings each carry a citation", () => {
+      assert.deepEqual(problemsOfCheck(run(), "citation"), []);
+    });
+
+    test("reports a row that defines an item and cites nothing, at its line", () => {
+      const row = "| ITM-001 | Order | Customers place orders. |";
+      const text = changeValid(ITEM_ROW, row);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), noCitation("ITM-001")),
+      ]);
+    });
+
+    test("accepts a row that says Not established instead of citing", () => {
+      const text = changeValid(ITEM_ROW, "| ITM-001 | Order | Not established |");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("accepts a row with several citations", () => {
+      const text = changeValid(ITEM_ROW, "| ITM-001 | Order | [a][notes] [b][notes] [c][screen] |");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("accepts a citation in any cell of the row", () => {
+      const text = changeValid(ITEM_ROW, "| ITM-001 | Order ([order notes][notes]) | None. |");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("does not take a citation on a neighbouring row as the citation of the row", () => {
+      const row = "| ITM-002 | Customer | Customers pay. |";
+      const cited = "| ITM-003 | Invoice | [invoice notes][notes] |";
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n${row}\n${cited}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), noCitation("ITM-002")),
+      ]);
+    });
+
+    test("reports a citation that sits only in a code span", () => {
+      const row = "| ITM-001 | Order | `[order notes][notes]` |";
+      const text = changeValid(ITEM_ROW, row);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), noCitation("ITM-001")),
+      ]);
+    });
+
+    test("reports a Not established that sits only in a code span", () => {
+      const row = "| ITM-001 | Order | `Not established` |";
+      const text = changeValid(ITEM_ROW, row);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), noCitation("ITM-001")),
+      ]);
+    });
+
+    test("reports a bracket pair that is no reference link", () => {
+      for (const cell of ["[order notes]", "[notes] [order notes]", "[][notes]", "[order notes][]"]) {
+        const row = `| ITM-001 | Order | ${cell} |`;
+        const text = changeValid(ITEM_ROW, row);
+        assert.deepEqual(
+          problemsOf(runText(text)),
+          [citationProblem(lineNumberOf(text, row), noCitation("ITM-001"))],
+          cell,
+        );
+      }
+    });
+
+    test("reports each defining row that cites nothing, and no other row", () => {
+      const first = "| ITM-001 | Order | one |";
+      const second = "| ITM-002 | Customer | two |";
+      const other = "| Notes | Orders are not archived | three |";
+      const text = changeValid(ITEM_ROW, `${first}\n${second}\n${other}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, first), noCitation("ITM-001")),
+        citationProblem(lineNumberOf(text, second), noCitation("ITM-002")),
+      ]);
+    });
+
+    test("leaves a row of an ID with no declared prefix to the template", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n| ABC-001 | Other | none |`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("reports a repeated definition row of its own", () => {
+      const repeat = "| ITM-001 | Order again | none |";
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n${repeat}`);
+      const line = lineNumberOf(text, repeat);
+      assert.deepEqual(checksAndLines(runText(text)), [`id:${line}`, `citation:${line}`]);
+    });
+  });
+
+  describe("### items", () => {
+    test("reports a heading item that cites nothing, at the heading line", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves each submitted order.");
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
+      ]);
+    });
+
+    test("accepts Not established below the heading", () => {
+      const text = changeValid(FLOW_CITATION, "Not established.");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("accepts a citation anywhere before the next heading, even after the diagram", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves each submitted order.").replace(
+        "```\n\n## Open conflicts",
+        "```\n\nThe diagram follows the notes ([approval notes][notes]).\n\n## Open conflicts",
+      );
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("does not take a citation on the heading line itself", () => {
+      const heading = `${FLOW_HEADING} ([approval notes][notes])`;
+      const text = changeValid(FLOW_HEADING, heading).replace(FLOW_CITATION, "A clerk approves.");
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, heading), noCitation("FLW-001")),
+      ]);
+    });
+
+    test("ends the item at the next ### heading", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves each submitted order.").replace(
+        "```\n\n## Open conflicts",
+        "```\n\n### Detail\n\nSee ([approval notes][notes]).\n\n## Open conflicts",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
+      ]);
+    });
+
+    test("ends the item at a ## heading", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves each submitted order.").replace(
+        "```\n\n## Open conflicts\n",
+        "```\n\n## Open conflicts\n\nSee ([approval notes][notes]).\n",
+      );
+      assert.ok(
+        problemsOfCheck(runText(text), "citation").some(
+          (problem) => problem.line === lineNumberOf(text, FLOW_HEADING),
+        ),
+      );
+    });
+
+    test("ends the item at a heading that has no text", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves each submitted order.").replace(
+        "```\n\n## Open conflicts",
+        "```\n\n###\n\nSee ([approval notes][notes]).\n\n## Open conflicts",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
+      ]);
+    });
+
+    test("ends the item at a # heading", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves each submitted order.").replace(
+        "```\n\n## Open conflicts",
+        "```\n\n# Appendix\n\nSee ([approval notes][notes]).\n\n## Open conflicts",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
+      ]);
+    });
+
+    test("does not end the item at a #### heading", () => {
+      const text = changeValid(
+        FLOW_CITATION,
+        "A clerk approves.\n\n#### Notes\n\nSee ([approval notes][notes]).",
+      );
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("does not end the item at a heading line inside a fenced block", () => {
+      const text = changeValid(
+        FLOW_CITATION,
+        "```text\n### Detail\n## Other\n```\n\nSee ([approval notes][notes]).",
+      );
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("does not count a citation inside a fenced block", () => {
+      const text = changeValid(FLOW_CITATION, "```text\n([approval notes][notes])\nNot established\n```");
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
+      ]);
+    });
+
+    test("does not count a reference inside the mermaid block of the item", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves.").replace(
+        "  A[Submitted order] --> B[Approved order]",
+        "  A[Submitted order] --> B[Approved order]\n  B --> C[a][notes]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
+      ]);
+    });
+
+    test("reports each heading item that cites nothing", () => {
+      const text = changeValid(FLOW_CITATION, "A clerk approves.").replace(
+        "```\n\n## Open conflicts",
+        "```\n\n### FLW-002: Cancel an order\n\nA clerk cancels.\n\n## Open conflicts",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
+        citationProblem(lineNumberOf(text, "### FLW-002: Cancel an order"), noCitation("FLW-002")),
+      ]);
+    });
+
+    test("reports a heading item of the Items section that cites nothing", () => {
+      const text = changeValid(ITEM_ROW, `${ITEM_ROW}\n\n### ITM-002: Customer\n\nCustomers pay.`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, "### ITM-002: Customer"), noCitation("ITM-002")),
+      ]);
+    });
+  });
+
+  describe("open conflict rows", () => {
+    test("accepts a row with one citation for each claim", () => {
+      const text = changeValid(CONFLICT_ROW, TWO_CITATIONS);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("accepts two citations in one claim", () => {
+      const row = "| SCN-001 | One clerk ([a][notes]) ([b][notes]). | Two buttons, as the screen shows. |";
+      assert.deepEqual(problemsOf(runText(changeValid(CONFLICT_ROW, row))), []);
+    });
+
+    test("reports a row with one citation, at its line", () => {
+      const row = "| SCN-001 | One clerk ([notes][notes]). | Two buttons. |";
+      const text = changeValid(CONFLICT_ROW, row).replace(
+        "[order notes][notes]",
+        "[order notes][notes] [screen][screen]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), conflictCitations(1)),
+      ]);
+    });
+
+    test("reports a row with no citation once, not as an item as well", () => {
+      const row = "| SCN-001 | One clerk. | Two buttons. |";
+      const text = changeValid(CONFLICT_ROW, row).replace(
+        "[order notes][notes]",
+        "[order notes][notes] [screen][screen]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), conflictCitations(0)),
+      ]);
+    });
+
+    test("does not take Not established for a citation", () => {
+      const row = "| SCN-001 | One clerk ([notes][notes]). | Not established |";
+      const text = changeValid(CONFLICT_ROW, row).replace(
+        "[order notes][notes]",
+        "[order notes][notes] [screen][screen]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), conflictCitations(1)),
+      ]);
+    });
+
+    test("does not count a citation inside a code span", () => {
+      const row = "| SCN-001 | One clerk ([notes][notes]). | `[screen][screen]` |";
+      const text = changeValid(CONFLICT_ROW, row).replace(
+        "[order notes][notes]",
+        "[order notes][notes] [screen][screen]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), conflictCitations(1)),
+      ]);
+    });
+
+    test("reports each row with fewer than two citations", () => {
+      const first = "| SCN-001 | One clerk. | Two buttons. |";
+      const second = "| SCN-002 | One clerk ([notes][notes]). | Two buttons. |";
+      const text = changeValid(CONFLICT_ROW, `${first}\n${second}`).replace(
+        "[order notes][notes]",
+        "[order notes][notes] [screen][screen]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, first), conflictCitations(0)),
+        citationProblem(lineNumberOf(text, second), conflictCitations(1)),
+      ]);
+    });
+
+    test("asks a body row that is no conflict for two citations as well", () => {
+      const row = "| Two buttons | One clerk ([notes][notes]). | Two buttons. |";
+      const text = changeValid(CONFLICT_ROW, `${CONFLICT_ROW}\n${row}`);
+      const line = lineNumberOf(text, row);
+      assert.deepEqual(checksAndLines(runText(text)), [`id:${line}`, `citation:${line}`]);
+    });
+
+    test("asks nothing of a section that says None found.", () => {
+      const text = validDocument
+        .replace(/(## Open conflicts\n\n)[\s\S]*?(\n## Sources)/, "$1None found.\n$2")
+        .replace("[order notes][notes]", "[order notes][notes] [screen][screen]");
+      assert.ok(text.includes("None found."), "the section says None found.");
       assert.deepEqual(problemsOf(runText(text)), []);
     });
   });

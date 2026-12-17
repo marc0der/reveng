@@ -18,6 +18,10 @@ const TABLE_ROW = /^ {0,3}\|/;
 const TABLE_ROW_ID = /^ {0,3}\|[ \t]*([A-Z]{2,4})-(\d{3})[ \t]*(?:\||$)/;
 const HEADING_ID = /^ {0,3}###[ \t]+([A-Z]{2,4})-(\d{3}):/;
 const DELIMITER_ROW = /^ {0,3}\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const CITATION_USE = /\[[^[\]]+\]\[[^[\]]+\]/g;
+const NOT_ESTABLISHED = "Not established";
+const ITEM_END_HEADING = /^ {0,3}#{1,3}(?:[ \t]|$)/;
+const MINIMUM_CONFLICT_CITATIONS = 2;
 
 function isMapping(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -312,32 +316,89 @@ function checkConflictSection(heading, section, conflictPrefix) {
   return [idProblem(heading.line, message)];
 }
 
-function checkConflictSections(lines, headings, conflictPrefix) {
-  return headings.flatMap((heading, index) => {
-    if (heading.text !== OPEN_CONFLICTS_HEADING) return [];
-    return checkConflictSection(heading, sectionBody(lines, headings, index), conflictPrefix);
-  });
+function openConflictSections(lines, headings) {
+  return headings.flatMap((heading, index) =>
+    heading.text === OPEN_CONFLICTS_HEADING
+      ? [{ heading, body: sectionBody(lines, headings, index) }]
+      : [],
+  );
 }
 
-function checkIds(lines, headings, template) {
-  const prefixes = new Set(Object.keys(template.ids));
-  const definitions = collectDefinitions(lines, prefixes);
+function checkConflictSections(sections, conflictPrefix) {
+  return sections.flatMap(({ heading, body }) => checkConflictSection(heading, body, conflictPrefix));
+}
+
+function checkIds(lines, headings, template, prefixes, definitions) {
   return [
     ...checkDefinitions(definitions, sectionOfEachLine(lines, headings), template.ids),
     ...checkReferences(lines, definitions, prefixes),
-    ...checkConflictSections(lines, headings, template.conflictPrefix),
+    ...checkConflictSections(openConflictSections(lines, headings), template.conflictPrefix),
+  ];
+}
+
+function citationProblem(line, message) {
+  return documentProblem("citation", line, message);
+}
+
+function citationCount(line) {
+  return line.prose.match(CITATION_USE)?.length ?? 0;
+}
+
+function citesOrAdmitsAbsence(lines) {
+  return lines.some((line) => citationCount(line) > 0 || line.prose.includes(NOT_ESTABLISHED));
+}
+
+function itemLines(lines, { line, kind }) {
+  if (kind === "row") return [lines[line - 1]];
+  const following = lines.slice(line);
+  const end = following.findIndex(
+    (candidate) => candidate.fence === undefined && ITEM_END_HEADING.test(candidate.text),
+  );
+  return end === -1 ? following : following.slice(0, end);
+}
+
+function checkItemCitations(lines, definitions, conflictRowLines) {
+  return definitions
+    .filter(({ line }) => !conflictRowLines.has(line))
+    .flatMap((definition) => {
+      if (citesOrAdmitsAbsence(itemLines(lines, definition))) return [];
+      const message = `${definition.id} has no citation: cite it with [label][id], or write ${NOT_ESTABLISHED}`;
+      return [citationProblem(definition.line, message)];
+    });
+}
+
+function checkConflictCitations(conflictRows) {
+  return conflictRows.flatMap(({ heading, row }) => {
+    const count = citationCount(row);
+    if (count >= MINIMUM_CONFLICT_CITATIONS) return [];
+    const message = `a row of ${JSON.stringify(heading.text)} holds ${count} of the ${MINIMUM_CONFLICT_CITATIONS} citations it needs: cite each claim`;
+    return [citationProblem(row.number, message)];
+  });
+}
+
+function checkCitations(lines, headings, definitions) {
+  const conflictRows = openConflictSections(lines, headings).flatMap(({ heading, body }) =>
+    bodyRows(body).map((row) => ({ heading, row })),
+  );
+  const conflictRowLines = new Set(conflictRows.map(({ row }) => row.number));
+  return [
+    ...checkItemCitations(lines, definitions, conflictRowLines),
+    ...checkConflictCitations(conflictRows),
   ];
 }
 
 function checkDocument(documentText, template) {
   const lines = scanLines(splitLines(documentText));
   const headings = secondLevelHeadings(lines);
+  const prefixes = new Set(Object.keys(template.ids));
+  const definitions = collectDefinitions(lines, prefixes);
   return [
     ...checkFrontmatter(lines),
     ...checkHeadings(headings, template.headings),
     ...checkEmptySections(lines, headings),
     ...checkPlaceholders(lines),
-    ...checkIds(lines, headings, template),
+    ...checkIds(lines, headings, template, prefixes, definitions),
+    ...checkCitations(lines, headings, definitions),
   ];
 }
 
