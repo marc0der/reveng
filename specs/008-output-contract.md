@@ -2,18 +2,18 @@
 id: "008"
 created: 2026-12-17
 area: ["output", "package", "docs"]
-amends: ["004", "005"]
-extends: ["007"]
+amends: ["004", "005", "007"]
 ---
 
 # Output Contract — Specification
 
 Amends `specs/004-pi-package-skeleton.md`: this spec replaces, in section 3.4, the bullet about
-`templates/`. It amends `specs/005-workspace-manifest.md`: it adds a
-check to the doctor in section 3.4 and an expectation to smoke runs 1 and 3 in section 5. It
-extends `specs/007-evidence-rules.md`: the validator of this spec checks the citation format of
-section 6 of `references/evidence-rules.md`, and a second rules file joins it in each writer's
-assignment.
+`templates/`. It amends `specs/005-workspace-manifest.md`: it adds an error to the validator in
+section 3.2 (section 3.4 of this spec), a check to the doctor in section 3.4 and an expectation
+to smoke runs 1 and 3 in section 5. It amends `specs/007-evidence-rules.md`, section 3.1,
+item 6: `<path>` is relative to the canonical path of the document that cites it. The validator
+of this spec checks the citation format of section 6 of `references/evidence-rules.md`, and a
+second rules file joins it in each writer's assignment.
 
 After spec 007, the package says how a writer weighs and cites evidence, but nothing says what
 a document looks like or checks it. This spec adds:
@@ -52,15 +52,16 @@ PRD synthesis and `/reveng-decompose`). No stage uses the validator until then.
   frontmatter declares the document's ID prefixes. The validator reads the contract from the
   template, never from code.
 - Every document ends with `## Open conflicts` and then `## Sources`.
-- An ID prefix belongs to one template in the package, except `CON-`, which every document uses
-  for its open conflicts.
+- An ID prefix belongs to one template in the package. Each template declares one prefix with
+  `conflicts: true`, defined only in `## Open conflicts` (such as `DCN` for the domain
+  analysis); its rows hold at least two citations.
 - Every writer reads `references/output-rules.md` right after `references/evidence-rules.md`, as
   an assigned read (ADR 0008).
 - A writer never writes to the canonical path. It writes an attempt. Only a passing check copies
   an attempt to the canonical path, and adds the provenance block. A stage never leaves a
   document at the canonical path that did not pass.
-- A writing stage gets one correction pass per document. The correction fixes the problems that
-  the validator listed and nothing else.
+- A writing stage gets one correction pass per document. The correction brief asks the writer
+  to fix the listed problems; renumbering an ID and its references is part of an `id` fix.
 
 ## 3. Behaviour
 
@@ -77,6 +78,7 @@ name, such as `domain-analysis`. `templates/README.md` is not a template.
   ids:
     SCR: { section: "## 2. Screens" }
     WF: { section: "## 3. Workflows", diagram: true }
+    ICN: { section: "## Open conflicts", conflicts: true }
   ---
   ```
 
@@ -85,12 +87,13 @@ name, such as `domain-analysis`. `templates/README.md` is not a template.
     are defined. A prefix is 2 to 4 capital letters. `diagram: true` means that every item of
     that prefix is defined by a `###` heading and its section holds at least one Mermaid
     diagram. `diagram` defaults to `false`. `ids` may be empty.
-  - `CON` is never declared: every document has it.
+  - Exactly one prefix has `conflicts: true`, and its `section` is `## Open conflicts`. No
+    other prefix names that section. `conflicts` defaults to `false`.
 - Its body is the document's skeleton: the title, every `##` heading, and guidance for the
-  writer. Placeholders are written `<% … %>` and guidance is written as an HTML comment
+  writer. Placeholders are written `{{ … }}` and guidance is written as an HTML comment
   `<!-- … -->`.
 - Its last two `##` headings are `## Open conflicts` and `## Sources`, in that order.
-- Each `section` in `ids` names a `##` heading of its body other than those two.
+- Each `section` in `ids` names a `##` heading of its body other than `## Sources`.
 
 ### 3.2 Documents
 
@@ -101,14 +104,15 @@ its template. Each item below that is broken is one problem (section 3.4).
 - **Headings.** Every `##` heading of the template appears once, with the same text, in the same
   order, and the document has no other `##` heading. Headings below `##` are free. A section
   with nothing to report keeps its heading and says `None found.` or `Not established`.
-- **Placeholders.** The document holds no `<%`, no `%>` and no HTML comment.
+- **Placeholders.** Outside fenced code blocks and code spans, the document holds no `{{`,
+  no `}}` and no HTML comment. The ID and `[label][id]` checks also skip code spans and fenced
+  code blocks, except that IDs in `mermaid` blocks count.
 - **IDs.** An ID is `<PREFIX>-<NNN>`, where `<NNN>` is three digits.
   - An ID is defined where it is the whole first cell of a table row, or where a `###` heading
     starts with it followed by `:` (such as `### WF-001: Approve an order`). Every other
     mention of an ID is a reference.
-  - A prefix of this document is one that its template declares, or `CON`. An ID with such a
-    prefix is defined only inside the section that its template names (`CON` inside
-    `## Open conflicts`), and only once.
+  - A prefix of this document is one that its template declares. An ID with such a prefix is
+    defined only inside the section that its template names, and only once.
   - The IDs of each prefix are numbered from `001` upward, in the order they are defined,
     without gaps.
   - A prefix with `diagram: true` is defined only by `###` headings.
@@ -117,20 +121,24 @@ its template. Each item below that is broken is one problem (section 3.4).
 - **Citations per item.**
   - Every table row that defines an ID holds at least one citation, or the text
     `Not established`.
-  - Every `###` heading that defines an ID is followed, before the next heading of level 3 or
-    higher, by at least one citation or the text `Not established`.
-  - Every row of the `## Open conflicts` table defines a `CON-` ID and holds at least two
-    citations: one for each claim. When the document has no open conflict, the section holds
-    only `None found.`
+  - Every `###` heading that defines an ID is followed, before the next `#`, `##` or `###`
+    heading (a `####` or deeper heading does not end the item), by at least one citation or the
+    text `Not established`.
+  - Every row of the `## Open conflicts` table defines an ID of the conflict prefix and holds at
+    least two citations: one for each claim. When the document has no open conflict, the
+    section holds only `None found.`
 - **Citation format** (`references/evidence-rules.md`, section 6).
-  - `## Sources` holds only reference definitions, one per line, of the form
+  - `## Sources` holds only reference definitions, one per line, or only `None found.` when the
+    document has no citation, of the form
     `[id]: <path>#L<n>` or `[id]: <path>#L<n>-L<m>`, with `n` ≤ `m`.
   - Every `id` is defined once, and every defined `id` is used by at least one `[label][id]` in
     the document. Every `[label][id]` uses a defined `id`.
-  - A `<path>` has no space, `(` or `)`, and no `%` except in `%20`, `%28` or `%29`.
-  - The line anchor is present for every file except images (including `.svg`), PDF files and
-    office documents (`.doc`, `.docx`, `.ppt`, `.pptx`, `.xls`, `.xlsx`, `.odt`, `.odp`, `.ods`),
-    and absent for those.
+  - A `<path>` has no space, `(`, `)`, `#` or `%` except as `%20`, `%28`, `%29`, `%23` or
+    `%25`; the line anchor starts at the only unencoded `#`.
+  - The line anchor is present for every file except files whose extension,
+    compared without case, is `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`,
+    `.webp`, `.svg`, `.emf`, `.wmf`, `.pdf`, `.doc`, `.docx`, `.ppt`, `.pptx`, `.xls`, `.xlsx`,
+    `.odt`, `.odp`, `.ods`, `.vsd` or `.vsdx`, and absent for those.
 - **Citation targets.**
   - `<path>` is resolved, after decoding, against the directory of the canonical path when the
     request names one, and against the document's own directory otherwise.
@@ -140,7 +148,8 @@ its template. Each item below that is broken is one problem (section 3.4).
   - Every fenced block whose info string is `mermaid` parses with the bundled Mermaid parser.
     The problem gives the parser's message and the line of the fence.
   - Every `###` section that defines an ID of a prefix with `diagram: true` holds a `mermaid`
-    block before the next heading of level 3 or higher.
+    block before the next `#`, `##` or `###` heading (a `####` or deeper heading does not end
+    the item).
 
 The validator never judges whether a citation supports its claim, whether a section is complete,
 or whether a diagram is needed beyond `diagram: true`.
@@ -176,15 +185,20 @@ or whether a diagram is needed beyond `diagram: true`.
     `mermaid`) and `message`.
   - `verdict` is `ok` when `problems` is empty.
   - It lists at most 100 problems, in line order, each message cut to 300 characters;
-    `omitted` counts the rest. The whole object stays under 60 KiB, the limit of `reveng-step`.
+    `omitted` counts the rest. With `promote`, it also writes every problem to the document's
+    path with `.problems.json` appended. It drops problems from the end of the list, adding them
+    to `omitted`, until the UTF-8 encoding of the object is at most 61,440 bytes, the limit of
+    `reveng-step`.
   - A missing or unreadable document or template, a template that breaks section 3.1, an
     invalid manifest, or an unknown kind is a `request` problem and a `blocked` verdict, not a
     script failure.
-- With `promote`, it first removes the file at the `promote` path, if one exists. When the
-  verdict is `ok`, it then writes the document there with the provenance block of section 3.6,
-  and `promoted` names that path. Otherwise `promoted` is `null` and the path holds no file. It
+- With `promote`, it first moves the file at the `promote` path, if one exists, to
+  `<dir>/.attempts/<name>.previous.md` (section 3.4), replacing any earlier one. When the
+  verdict is `ok`, it then writes the document at the `promote` path with the provenance block
+  of section 3.6, and `promoted` names that path. Otherwise `promoted` is `null` and the
+  `promote` path holds no file. It
   creates missing directories of the path. It never changes the document it checked.
-- It writes no other file.
+- It writes no other file except the problems file and that move.
 
 ### 3.4 The lane
 
@@ -196,20 +210,26 @@ writer, its assignment, the template and `cite`. For a document whose canonical 
 2. A `reveng-step` runs `scripts/contract.mjs` on attempt 1 with `promote` set to the canonical
    path.
 3. If the verdict is `ok`, the lane ends: the canonical path holds the document.
-4. Otherwise a fresh run of the same writer agent gets attempt 1, the problems of step 2 as
-   text, and the files from the allowed list that those problems cite. It copies attempt 1 to
+4. Otherwise a fresh run of the same writer agent gets the same assignment as the writer of
+   attempt 1 (the rules files, the standards, the template and the stage's inputs), plus
+   attempt 1 and the problems file of step 2. It copies attempt 1 to
    `<dir>/.attempts/<name>.2.md` and fixes the listed problems, and nothing else.
 5. A `reveng-step` checks attempt 2 in the same way. If the verdict is `ok`, the canonical path
    holds the document. Otherwise the canonical path holds no file and the stage reports the
    document as `blocked`, with the problems of attempt 2.
 
+- If a check's output is not a JSON object with a `verdict`, such as `reveng-step`'s
+  `{ "error": … }`, the lane runs no correction, reports the document as `blocked` with that
+  output, and says whether a file is at the canonical path.
+
 - The attempts stay in `.attempts/` after the lane. A new run of the stage overwrites them.
-- The writer never sees the validator command. The problems reach it as text in the correction
-  brief (ADR 0003).
+- The writer never sees the validator command. The problems reach it only in the problems file
+  of the correction pass (ADR 0003).
 - Citation paths in an attempt are written relative to the canonical path, not to `.attempts/`.
-- No evidence entry selects a file in `.attempts/`: a directory whose name starts with `.` is
-  never selected unless an entry names it (spec 005, section 3.1), and the validator's overlap
-  error for outputs still applies.
+- This spec amends spec 005, section 3.2: an evidence entry that could select a file below
+  `.attempts/` in the directory of `outputs.prd` is an error, judged from the paths alone, like
+  the overlap error for `analyses` and `features`. `scripts/manifest.mjs` is tested for
+  `reveng/.attempts/` with `prd: reveng/PRD.md`.
 
 ### 3.5 `references/output-rules.md`
 
@@ -227,7 +247,8 @@ of any workspace and no stack except as an example (`rules/prompts.md`, RULE-001
    path relative to the document's canonical path. The format is section 6 of
    `references/evidence-rules.md`.
 4. **Open conflicts.** Record every open conflict (evidence rules, section 5) as a row of the
-   `## Open conflicts` table, with a `CON-` ID, both claims and a citation for each. Refer to it
+   `## Open conflicts` table, with an ID of the template's conflict prefix, both claims and a
+   citation for each. Refer to it
    by its ID where the conflict matters.
 5. **Diagrams.** Use a Mermaid diagram as the main explanation of flow, state and connected
    relationships: a flowchart for decisions, alternative outcomes, failure paths and loops; a
@@ -259,8 +280,9 @@ reveng:
   `package.json`.
 - `revision` is the full commit of the workspace's Git `HEAD`, or `none` outside Git or before
   the first commit.
-- `dirty` is `true` when Git reports an uncommitted change to any allowed file, and `false`
-  otherwise, including outside Git.
+- `dirty` is `true` when any allowed file is modified, staged or untracked relative to `HEAD`,
+  or when the workspace is in Git with no commit; it is `false` otherwise, including outside
+  Git.
 - `generated` is the time of promotion, in UTC, to the second.
 - `inputs` has, with `cite.kinds`, one entry per kind: the manifest entries that selected the
   allowed files and their number. With `cite.files`, it is `{ files: [<each path>] }`.
@@ -291,6 +313,11 @@ The verdict rule of spec 004 still holds.
   doctor checks the Mermaid parser.
 - `templates/README.md`: section 3.8.
 - `references/output-rules.md`: section 3.5.
+- `references/evidence-rules.md`, section 6: 'Write `<path>` relative to the document that
+  cites it' becomes 'Write `<path>` relative to the canonical path of the document that cites
+  it, even when you write a draft elsewhere'. Its encoding rule becomes that of section 3.2 of
+  this spec (`#` as `%23`, `%` as `%25`), and its list of files without a line anchor becomes
+  the closed list of section 3.2.
 - `rules/coupling.md` gains a rule: the conventions in `references/output-rules.md` and the
   checks in `scripts/contract.mjs` change in the same commit. No test compares the two.
 - `AGENTS.md`: unchanged; its Map already lists `templates/` and `references/`.
@@ -306,15 +333,20 @@ The verdict rule of spec 004 still holds.
   - a citation path resolved against the canonical path when `promote` is set;
   - promotion on `ok`: the canonical file holds the provenance block of section 3.6 and the
     attempt unchanged below it; outside Git, `revision` is `none`;
-  - `dirty: true` after an allowed file is changed and not committed;
-  - a `blocked` check with `promote` removing an existing canonical file;
+  - `dirty: true` after an allowed file is changed and not committed, for an untracked allowed
+    file, and in a repository with no commit;
+  - a `blocked` check with `promote` moving an existing canonical file to
+    `.attempts/<name>.previous.md`;
   - more than 100 problems: 100 listed, `omitted` set, output under 60 KiB;
-  - each `request` problem of section 3.3.
+  - each `request` problem of section 3.3;
+  - a document that quotes `<% … %>`, `{{ x }}` and `a[b][c]` in a fenced block and a code span,
+    which is `ok`.
 - `scripts/doctor.mjs` is tested for the `mermaid` check: `ok`, and `fail` when the
   dependencies do not resolve.
 - `test/package.test.mjs` fails, and names the cause, when:
-  - a template breaks section 3.1 (frontmatter keys, `document` name, prefix form, `CON`
-    declared, a `section` that is not a heading, the last two headings);
+  - a template breaks section 3.1 (frontmatter keys, `document` name, prefix form, not
+    exactly one `conflicts: true` prefix on `## Open conflicts`, a `section` that is not a
+    heading, the last two headings);
   - two templates declare the same prefix;
   - `references/output-rules.md` does not exist or lacks one of the six sections of
     section 3.5, by heading;
@@ -332,8 +364,11 @@ The verdict rule of spec 004 still holds.
 - **A form check is not a truth check.** A document can pass with citations that do not support
   their claims, or with `Not established` where the evidence holds the answer. The lens review
   checks substance.
-- **IDs change between runs.** A rerun renumbers from `001`. ID continuity across reruns is
-  `/reveng-decompose`'s concern.
+- **IDs change between runs.** A rerun renumbers from `001`. The `/reveng-decompose` spec
+  amends the numbering rule of section 3.2 when it needs IDs that last across files and
+  reruns.
+- **A correction can change more than its problems.** Nothing compares attempt 2 with attempt 1;
+  the lens review checks substance.
 - **One correction can fail.** A writer that cannot fix its problems in one pass blocks its
   document. The stage reports the problems; a human reruns it.
 - **`dirty` covers allowed files only.** An uncommitted change to a standard or to the rules
