@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseTemplate } from "../../scripts/lib/template.mjs";
 import { createFakePi } from "./fake-pi.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { compileWorkflow } from "./workflow.mjs";
@@ -278,6 +279,35 @@ function checkEvidenceRules(root) {
   return [...missingHeadings, ...unrankedKinds];
 }
 
+const TEMPLATES = "templates";
+const TEMPLATES_README = `${TEMPLATES}/README.md`;
+
+function isTemplateFile(file) {
+  return dirname(file) === TEMPLATES && file.endsWith(".md");
+}
+
+function checkTemplates(root) {
+  const files = listFilesRecursive(root, TEMPLATES, () => true).filter((file) => file !== TEMPLATES_README);
+  const firstDeclarer = new Map();
+  const failures = [];
+  for (const file of files) {
+    if (!isTemplateFile(file)) {
+      failures.push(`${file}: neither README.md nor a template`);
+      continue;
+    }
+    const { template, problems } = parseTemplate(readFileSync(join(root, file), "utf8"), basename(file));
+    failures.push(...problems.map((problem) => `${file}: ${problem}`));
+    for (const prefix of Object.keys(template.ids)) {
+      if (firstDeclarer.has(prefix)) {
+        failures.push(`${file}: prefix ${prefix} is also declared by ${firstDeclarer.get(prefix)}`);
+      } else {
+        firstDeclarer.set(prefix, file);
+      }
+    }
+  }
+  return failures;
+}
+
 export function checkPackage(root) {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const dependencies = Object.keys(manifest.dependencies ?? {});
@@ -289,5 +319,6 @@ export function checkPackage(root) {
     ...checkExtensionImports(root, dependencies),
     ...checkWorkflowReferences(root),
     ...checkEvidenceRules(root),
+    ...checkTemplates(root),
   ];
 }
