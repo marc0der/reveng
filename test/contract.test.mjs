@@ -99,7 +99,12 @@ function runRaw(input, script = contractScript) {
     encoding: "utf8",
     timeout: 20_000,
   });
-  return { status: result.status, stdout: result.stdout, output: JSON.parse(result.stdout) };
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    output: result.stdout === "" ? undefined : JSON.parse(result.stdout),
+  };
 }
 
 function run(changes = {}, script = contractScript) {
@@ -635,6 +640,7 @@ const ITEMS = "## 2. Items";
 const FLOWS = "## 3. Flows";
 const OPEN_CONFLICTS = "## Open conflicts";
 const SOURCES = "## Sources";
+const DIAGRAM = "```mermaid\nflowchart LR\n  A --> B\n```";
 
 describe("contract script with the valid document", () => {
   test("gives the verdict ok and lists nothing for the valid document under out/", () => {
@@ -930,7 +936,7 @@ describe("contract script empty section check", () => {
   test("keeps a section whole across the ### headings inside it", () => {
     const text = changeValid(
       "### FLW-001: Approve an order\n",
-      "### FLW-001: Approve an order\n\nCited ([approval notes][notes]).\n\n### Detail\n\n",
+      `### FLW-001: Approve an order\n\nCited ([approval notes][notes]).\n\n${DIAGRAM}\n\n### Detail\n\n`,
     );
     assert.deepEqual(problemsOf(runText(text)), []);
   });
@@ -1102,7 +1108,7 @@ describe("contract script id check", () => {
     test("reports a flow defined under the Items heading", () => {
       const text = changeValid(FLOW_HEADING, "### FLW-002: Approve an order").replace(
         ITEM_ROW,
-        `${ITEM_ROW}\n\n### FLW-001: Cancel an order\n\n[cancel notes][notes]`,
+        `${ITEM_ROW}\n\n### FLW-001: Cancel an order\n\n[cancel notes][notes]\n\n${DIAGRAM}`,
       );
       assert.deepEqual(problemsOf(runText(text)), [
         idProblem(lineNumberOf(text, "### FLW-001: Cancel an order"), outside("FLW-001", FLOWS)),
@@ -1665,7 +1671,7 @@ describe("contract script item citation check", () => {
     test("does not count a reference inside the mermaid block of the item", () => {
       const text = changeValid(FLOW_CITATION, "A clerk approves.").replace(
         "  A[Submitted order] --> B[Approved order]",
-        "  A[Submitted order] --> B[Approved order]\n  B --> C[a][notes]",
+        "  A[Submitted order] --> B[Approved order]\n  %% [a][notes]",
       );
       assert.deepEqual(problemsOf(runText(text)), [
         citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
@@ -1675,7 +1681,7 @@ describe("contract script item citation check", () => {
     test("reports each heading item that cites nothing", () => {
       const text = changeValid(FLOW_CITATION, "A clerk approves.").replace(
         "```\n\n## Open conflicts",
-        "```\n\n### FLW-002: Cancel an order\n\nA clerk cancels.\n\n## Open conflicts",
+        `\`\`\`\n\n### FLW-002: Cancel an order\n\nA clerk cancels.\n\n${DIAGRAM}\n\n## Open conflicts`,
       );
       assert.deepEqual(problemsOf(runText(text)), [
         citationProblem(lineNumberOf(text, FLOW_HEADING), noCitation("FLW-001")),
@@ -2647,6 +2653,182 @@ describe("contract script citation targets", () => {
       assertOnlyRequestProblems(runWith(validReport, { manifest: "vanished.yaml" }), [
         `manifest: cannot read ${join(kindsWorkspace, "vanished.yaml")} (ENOENT)`,
       ]);
+    });
+  });
+});
+
+describe("contract script mermaid check", () => {
+  const FENCE = "```mermaid";
+  const VALID_DIAGRAM = `${FENCE}\nflowchart LR\n  A[Submitted order] --> B[Approved order]\n\`\`\``;
+  const BROKEN_FLOWCHART = "flowchart LR\n  A -->\n  B -->";
+  const PARSE_FAILURE = "this mermaid block does not parse: ";
+
+  function diagram(source) {
+    return `${FENCE}\n${source}\n\`\`\``;
+  }
+
+  function mermaidProblem(line, message) {
+    return { line, check: "mermaid", message };
+  }
+
+  function noDiagram(id) {
+    return `${id} has no diagram: add a fenced block with the info string mermaid below its heading`;
+  }
+
+  describe("parsing", () => {
+    test("accepts a flowchart, a sequence, a state, a relationship and a class diagram", () => {
+      for (const source of [
+        "flowchart LR\n  A --> B",
+        "sequenceDiagram\n  A->>B: hello",
+        "stateDiagram-v2\n  [*] --> A\n  A --> B",
+        "erDiagram\n  CUSTOMER ||--o{ ORDER : places",
+        "classDiagram\n  A <|-- B",
+      ]) {
+        assert.deepEqual(problemsOf(runText(changeValid(VALID_DIAGRAM, diagram(source)))), [], source);
+      }
+    });
+
+    test("reports a broken flowchart at the line of its fence, with the parser message", () => {
+      const text = changeValid(VALID_DIAGRAM, diagram(BROKEN_FLOWCHART));
+      const problems = problemsOf(runText(text));
+      assert.equal(problems.length, 1);
+      assert.equal(problems[0].check, "mermaid");
+      assert.equal(problems[0].line, lineNumberOf(text, FENCE));
+      assert.ok(problems[0].message.startsWith(`${PARSE_FAILURE}Parse error on line`), problems[0].message);
+      assert.ok(problems[0].message.includes("Expecting"), problems[0].message);
+    });
+
+    test("reports a block of an unknown diagram type with the parser message", () => {
+      const text = changeValid(VALID_DIAGRAM, diagram("not a diagram\n  A --> B"));
+      const problems = problemsOf(runText(text));
+      assert.deepEqual(
+        problems.map(({ check, line }) => [check, line]),
+        [["mermaid", lineNumberOf(text, FENCE)]],
+      );
+      assert.ok(problems[0].message.startsWith(PARSE_FAILURE));
+      assert.ok(problems[0].message.includes("No diagram type detected"), problems[0].message);
+    });
+
+    test("reports an empty block", () => {
+      const text = changeValid(VALID_DIAGRAM, `${FENCE}\n\`\`\``);
+      assert.deepEqual(checksAndLines(runText(text)), [`mermaid:${lineNumberOf(text, FENCE)}`]);
+    });
+
+    test("reports each broken block at its own fence line and none of the valid ones", () => {
+      const blocks = [VALID_DIAGRAM, diagram(BROKEN_FLOWCHART), VALID_DIAGRAM, diagram(BROKEN_FLOWCHART)];
+      const text = changeValid(VALID_DIAGRAM, blocks.join("\n\n"));
+      const fenceLines = lineNumbersOf(text, FENCE);
+      assert.equal(fenceLines.length, 4);
+      assert.deepEqual(checksAndLines(runText(text)), [
+        `mermaid:${fenceLines[1]}`,
+        `mermaid:${fenceLines[3]}`,
+      ]);
+    });
+
+    test("checks a block that a tilde fence opens", () => {
+      const text = changeValid(VALID_DIAGRAM, `~~~mermaid\n${BROKEN_FLOWCHART}\n~~~`);
+      assert.deepEqual(checksAndLines(runText(text)), [`mermaid:${lineNumberOf(text, "~~~mermaid")}`]);
+    });
+
+    test("does not parse a block with another info string", () => {
+      const text = changeValid(VALID_DIAGRAM, `${VALID_DIAGRAM}\n\n\`\`\`text\n${BROKEN_FLOWCHART}\n\`\`\``);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+  });
+
+  describe("required diagrams", () => {
+    test("reports a flow without a diagram at the line of its heading", () => {
+      const text = changeValid(VALID_DIAGRAM, "");
+      assert.deepEqual(problemsOf(runText(text)), [
+        mermaidProblem(lineNumberOf(text, "### FLW-001: Approve an order"), noDiagram("FLW-001")),
+      ]);
+    });
+
+    test("reports each flow without a diagram", () => {
+      const text = changeValid(VALID_DIAGRAM, "").replace(
+        "\n\n## Open conflicts",
+        "\n\n### FLW-002: Cancel an order\n\nA clerk cancels ([notes][notes]).\n\n## Open conflicts",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        mermaidProblem(lineNumberOf(text, "### FLW-001: Approve an order"), noDiagram("FLW-001")),
+        mermaidProblem(lineNumberOf(text, "### FLW-002: Cancel an order"), noDiagram("FLW-002")),
+      ]);
+    });
+
+    test("takes a diagram below a #### heading for the flow", () => {
+      const text = changeValid(VALID_DIAGRAM, `#### Detail\n\n${VALID_DIAGRAM}`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("does not take a diagram below the next ### heading for the flow", () => {
+      const text = changeValid(VALID_DIAGRAM, `### Detail\n\n${VALID_DIAGRAM}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        mermaidProblem(lineNumberOf(text, "### FLW-001: Approve an order"), noDiagram("FLW-001")),
+      ]);
+    });
+
+    test("does not take a diagram below the next ## heading for the flow", () => {
+      const text = changeValid(VALID_DIAGRAM, "").replace(
+        "\n\n## Sources",
+        `\n\n${VALID_DIAGRAM}\n\n## Sources`,
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        mermaidProblem(lineNumberOf(text, "### FLW-001: Approve an order"), noDiagram("FLW-001")),
+      ]);
+    });
+
+    test("does not take a block with another info string for a diagram", () => {
+      const text = changeValid(VALID_DIAGRAM, "```text\nflowchart LR\n```");
+      assert.deepEqual(problemsOf(runText(text)), [
+        mermaidProblem(lineNumberOf(text, "### FLW-001: Approve an order"), noDiagram("FLW-001")),
+      ]);
+    });
+
+    test("asks no diagram of a ### item with a prefix that does not need one", () => {
+      const row = "| ITM-001 | Order | [order notes][notes] |";
+      const text = changeValid(row, `${row}\n\n### ITM-002: Customer\n\nCustomers pay ([customer notes][notes]).`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("lists a broken diagram and a missing diagram in line order", () => {
+      const text = changeValid(VALID_DIAGRAM, diagram(BROKEN_FLOWCHART)).replace(
+        "\n\n## Open conflicts",
+        "\n\n### FLW-002: Cancel an order\n\nA clerk cancels ([notes][notes]).\n\n## Open conflicts",
+      );
+      assert.deepEqual(checksAndLines(runText(text)), [
+        `mermaid:${lineNumberOf(text, FENCE)}`,
+        `mermaid:${lineNumberOf(text, "### FLW-002: Cancel an order")}`,
+      ]);
+    });
+  });
+
+  describe("loading the parser", () => {
+    function scriptWithoutMermaid() {
+      const root = mkdtempSync(join(workspace, "scripts-"));
+      cpSync(scriptsDirectory, join(root, "scripts"), { recursive: true });
+      mkdirSync(join(root, "node_modules"));
+      symlinkSync(join(repositoryRoot, "node_modules/yaml"), join(root, "node_modules/yaml"));
+      return join(root, "scripts/contract.mjs");
+    }
+
+    test("ends with a non-zero status and the error on stderr when the parser cannot load", () => {
+      const result = run({}, scriptWithoutMermaid());
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /Cannot find module 'jsdom'/);
+    });
+
+    test("loads no parser for a document without a mermaid block", () => {
+      const withoutFence = changeValid(VALID_DIAGRAM, "");
+      const withTextFence = changeValid(VALID_DIAGRAM, `\`\`\`text\n${BROKEN_FLOWCHART}\n\`\`\``);
+      for (const [name, text] of [["no-fence", withoutFence], ["text-fence", withTextFence]]) {
+        writeFileIn(workspace, `out/${name}.md`, text);
+        const result = run({ document: `out/${name}.md` }, scriptWithoutMermaid());
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(checksAndLines(result), [
+          `mermaid:${lineNumberOf(text, "### FLW-001: Approve an order")}`,
+        ]);
+      }
     });
   });
 });

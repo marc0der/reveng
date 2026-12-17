@@ -2,8 +2,9 @@ import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
-import { scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
+import { fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
 import { runManifestValidator } from "./lib/manifest-validator.mjs";
+import { loadMermaidParser } from "./lib/mermaid.mjs";
 import { selectFiles } from "./lib/select.mjs";
 import { parseTemplate } from "./lib/template.mjs";
 
@@ -28,6 +29,7 @@ const HEADING_ID = /^ {0,3}###[ \t]+([A-Z]{2,4})-(\d{3}):/;
 const DELIMITER_ROW = /^ {0,3}\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const CITATION_USE = /\[[^[\]]+\]\[([^[\]]+)\]/g;
 const NOT_ESTABLISHED = "Not established";
+const MERMAID_INFO = "mermaid";
 const ITEM_END_HEADING = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const MINIMUM_CONFLICT_CITATIONS = 2;
 const SOURCE_DEFINITION = /^ {0,3}\[([^[\]]+)\]:[ \t]*(\S.*?)[ \t]*$/;
@@ -361,8 +363,12 @@ function checkDefinitions(definitions, sections, declared) {
   });
 }
 
+function isMermaidFence(line) {
+  return line.fence?.info === MERMAID_INFO;
+}
+
 function referenceText(line) {
-  return line.fence?.info === "mermaid" ? line.text : line.prose;
+  return isMermaidFence(line) ? line.text : line.prose;
 }
 
 function checkReferences(lines, definitions, prefixes) {
@@ -630,11 +636,40 @@ function checkCitations(lines, headings, definitions, targets) {
   ];
 }
 
-function checkDocument(documentText, template, targets) {
+function mermaidProblem(line, message) {
+  return documentProblem("mermaid", line, message);
+}
+
+function checkItemDiagrams(lines, template, definitions) {
+  return definitions
+    .filter(({ prefix, kind }) => kind === "heading" && template.ids[prefix].diagram)
+    .filter((definition) => !itemLines(lines, definition).some(isMermaidFence))
+    .map(({ id, line }) => {
+      const message = `${id} has no diagram: add a fenced block with the info string ${MERMAID_INFO} below its heading`;
+      return mermaidProblem(line, message);
+    });
+}
+
+async function checkDiagramSyntax(blocks) {
+  if (blocks.length === 0) return [];
+  const { parse } = await loadMermaidParser(import.meta.url);
+  const problems = [];
+  for (const { line, content } of blocks) {
+    try {
+      await parse(content.map(({ text }) => text).join("\n"));
+    } catch (error) {
+      problems.push(mermaidProblem(line, `this ${MERMAID_INFO} block does not parse: ${error.message}`));
+    }
+  }
+  return problems;
+}
+
+async function checkDocument(documentText, template, targets) {
   const lines = scanLines(splitLines(documentText));
   const headings = secondLevelHeadings(lines);
   const prefixes = new Set(Object.keys(template.ids));
   const definitions = collectDefinitions(lines, prefixes);
+  const diagramBlocks = fencedBlocks(lines).filter(({ info }) => info === MERMAID_INFO);
   return [
     ...checkFrontmatter(lines),
     ...checkHeadings(headings, template.headings),
@@ -642,6 +677,8 @@ function checkDocument(documentText, template, targets) {
     ...checkPlaceholders(lines),
     ...checkIds(lines, headings, template, prefixes, definitions),
     ...checkCitations(lines, headings, definitions, targets),
+    ...checkItemDiagrams(lines, template, definitions),
+    ...(await checkDiagramSyntax(diagramBlocks)),
   ];
 }
 
@@ -676,5 +713,5 @@ const request = checkRequest(readFileSync(0, "utf8"));
 const problems =
   request.problems.length > 0
     ? request.problems
-    : checkDocument(request.documentText, request.template, request.targets);
+    : await checkDocument(request.documentText, request.template, request.targets);
 process.stdout.write(renderResult(orderProblems(problems), null));
