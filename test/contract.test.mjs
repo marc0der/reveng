@@ -956,3 +956,45 @@ describe("contract script problem order", () => {
     ]);
   });
 });
+
+describe("contract script limits on document problems", () => {
+  const PLACEHOLDER_LINES = 150;
+  const EXTRA_HEADINGS = 120;
+  const EXTRA_HEADING = `## ${"€".repeat(300)}`;
+
+  test("lists the first 100 of 150 placeholder problems and counts the other 50", () => {
+    const text = changeValid(`${SUMMARY}\n`, `${SUMMARY}\n${"{{\n".repeat(PLACEHOLDER_LINES)}`);
+    const firstLine = lineNumberOf(text, SUMMARY) + 1;
+    const result = runText(text);
+    assert.equal(result.output.verdict, "blocked");
+    assert.equal(problemsOf(result).length, 100);
+    assert.equal(result.output.omitted, 50);
+    assert.ok(problemsOf(result).every((problem) => problem.check === "placeholder"));
+    assert.deepEqual(
+      problemsOf(result).map((problem) => problem.line),
+      Array.from({ length: 100 }, (_, index) => firstLine + index),
+    );
+    assert.ok(Buffer.byteLength(result.stdout) <= OUTPUT_LIMIT_BYTES);
+  });
+
+  test("drops heading problems from the end until stdout is at most 61,440 bytes", () => {
+    const extraHeadings = `\n${EXTRA_HEADING}\n\nx\n`.repeat(EXTRA_HEADINGS);
+    const text = `${validDocument}${extraHeadings}`;
+    const headingLines = lineNumbersOf(text, EXTRA_HEADING);
+    assert.equal(headingLines.length, EXTRA_HEADINGS);
+    const result = runText(text);
+    const listed = problemsOf(result);
+    const bytes = Buffer.byteLength(result.stdout);
+    const oneMoreProblem = Buffer.byteLength(JSON.stringify(listed.at(-1))) + 1;
+    assert.ok(bytes <= OUTPUT_LIMIT_BYTES, `${bytes} bytes`);
+    assert.ok(listed.length > 0 && listed.length < 100, `${listed.length} problems listed`);
+    assert.ok(result.output.omitted > 0);
+    assert.ok(listed.length + result.output.omitted >= EXTRA_HEADINGS);
+    assert.ok(bytes + oneMoreProblem > OUTPUT_LIMIT_BYTES, `${bytes} bytes leaves room for one more`);
+    assert.ok(listed.every((problem) => problem.check === "heading"));
+    assert.deepEqual(
+      listed.map((problem) => problem.line),
+      headingLines.slice(0, listed.length),
+    );
+  });
+});
