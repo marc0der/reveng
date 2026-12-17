@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
@@ -15,6 +15,10 @@ const REQUIRED_STRING_FIELDS = ["workspace", "document", "template"];
 const OPTIONAL_STRING_FIELDS = ["manifest", "promote", "package"];
 const CITE_FORMS = ["kinds", "files"];
 const DEFAULT_MANIFEST = "reveng.yaml";
+const ATTEMPTS_DIRECTORY = ".attempts";
+const DOCUMENT_EXTENSION = ".md";
+const PREVIOUS_SUFFIX = `.previous${DOCUMENT_EXTENSION}`;
+const PROBLEMS_SUFFIX = ".problems.json";
 const SCRIPTS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const NEWLINE_BYTE = 0x0a;
 const FRONTMATTER_FENCE = "---";
@@ -109,6 +113,22 @@ function checkFields(request) {
   return messages;
 }
 
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function readText(path, field) {
   try {
     return { text: readFileSync(path, "utf8"), messages: [] };
@@ -179,7 +199,7 @@ function citationTargets({ workspace, document, promote }, allowedFiles) {
   };
 }
 
-function checkRequest(input) {
+function parseRequest(input) {
   let request;
   try {
     request = JSON.parse(input);
@@ -189,6 +209,10 @@ function checkRequest(input) {
   if (!isMapping(request)) {
     return { problems: [requestProblem("the request must be a JSON object")] };
   }
+  return { request, problems: [] };
+}
+
+function checkRequest(request) {
   const document = readDocument(request);
   const template = readTemplate(request);
   const evidence = readEvidence(request);
@@ -544,8 +568,8 @@ function decodePath(path) {
 }
 
 function lineCountOf(file) {
+  if (!isFile(file)) return undefined;
   try {
-    if (!statSync(file).isFile()) return undefined;
     const bytes = readFileSync(file);
     let count = 0;
     for (let at = bytes.indexOf(NEWLINE_BYTE); at !== -1; at = bytes.indexOf(NEWLINE_BYTE, at + 1)) {
@@ -709,9 +733,38 @@ function renderResult(orderedProblems, promoted) {
   }
 }
 
-const request = checkRequest(readFileSync(0, "utf8"));
-const problems =
-  request.problems.length > 0
-    ? request.problems
-    : await checkDocument(request.documentText, request.template, request.targets);
-process.stdout.write(renderResult(orderProblems(problems), null));
+function promotePathOf({ workspace, promote }) {
+  if (!isNonEmptyString(workspace) || !isNonEmptyString(promote)) return undefined;
+  return resolve(workspace, promote);
+}
+
+function setAsidePreviousDocument(promotePath) {
+  if (!isFile(promotePath)) return;
+  const attempts = join(dirname(promotePath), ATTEMPTS_DIRECTORY);
+  mkdirSync(attempts, { recursive: true });
+  renameSync(promotePath, join(attempts, `${basename(promotePath, DOCUMENT_EXTENSION)}${PREVIOUS_SUFFIX}`));
+}
+
+function writeProblemsFile({ workspace, document, promote }, orderedProblems) {
+  if (![workspace, document, promote].every(isNonEmptyString)) return;
+  const file = `${resolve(workspace, document)}${PROBLEMS_SUFFIX}`;
+  if (!isDirectory(dirname(file))) return;
+  writeFileSync(file, `${JSON.stringify(orderedProblems, null, 2)}\n`);
+}
+
+async function main() {
+  const parsed = parseRequest(readFileSync(0, "utf8"));
+  const { request } = parsed;
+  const promotePath = request === undefined ? undefined : promotePathOf(request);
+  if (promotePath !== undefined) setAsidePreviousDocument(promotePath);
+  const checked = request === undefined ? parsed : checkRequest(request);
+  const problems =
+    checked.problems.length > 0
+      ? checked.problems
+      : await checkDocument(checked.documentText, checked.template, checked.targets);
+  const orderedProblems = orderProblems(problems);
+  if (request !== undefined) writeProblemsFile(request, orderedProblems);
+  process.stdout.write(renderResult(orderedProblems, null));
+}
+
+await main();

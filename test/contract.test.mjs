@@ -2898,3 +2898,227 @@ describe("contract script limits on document problems", () => {
     );
   });
 });
+
+describe("contract script promotion setup", () => {
+  const CANONICAL = "reveng/analyses/domain.md";
+  const ATTEMPT = "reveng/analyses/.attempts/domain.1.md";
+  const PREVIOUS = "reveng/analyses/.attempts/domain.previous.md";
+  const attemptText = validDocumentCiting("../../evidence/notes.md#L1-L3", "../../evidence/screen.png");
+  const brokenText = withLine(SUMMARY_LINE, "{{", attemptText);
+
+  function promotionWorkspace(files = {}) {
+    return buildWorkspace({
+      [NOTES_FILE]: undefined,
+      [SCREEN_FILE]: "not really a picture",
+      [ATTEMPT]: attemptText,
+      ...files,
+    });
+  }
+
+  function promoteIn(root, changes = {}) {
+    return run({ workspace: root, document: ATTEMPT, promote: CANONICAL, package: repositoryRoot, ...changes });
+  }
+
+  function textAt(root, path) {
+    return readFileSync(join(root, path), "utf8");
+  }
+
+  describe("the previous document", () => {
+    test("moves the canonical file to .attempts/<name>.previous.md when the check blocks", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n", [ATTEMPT]: brokenText });
+      const result = promoteIn(root);
+      assert.equal(result.output.verdict, "blocked");
+      assert.equal(existsSync(join(root, CANONICAL)), false);
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+
+    test("moves the canonical file when the check passes", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      assert.equal(promoteIn(root).output.verdict, "ok");
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+
+    test("replaces an earlier previous document", () => {
+      const root = promotionWorkspace({
+        [CANONICAL]: "the old document\n",
+        [PREVIOUS]: "an older document\n",
+        [ATTEMPT]: brokenText,
+      });
+      promoteIn(root);
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+
+    test("creates .attempts when it is missing", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      rmSync(join(root, dirname(ATTEMPT)), { recursive: true });
+      writeFileIn(root, "reveng/analyses/other.md", attemptText);
+      const result = promoteIn(root, { document: "reveng/analyses/other.md" });
+      assert.equal(result.status, 0);
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+
+    test("keeps an earlier previous document when no canonical file exists", () => {
+      const root = promotionWorkspace({ [PREVIOUS]: "an older document\n", [ATTEMPT]: brokenText });
+      promoteIn(root);
+      assert.equal(textAt(root, PREVIOUS), "an older document\n");
+    });
+
+    test("moves the canonical file when the document does not exist", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      const result = promoteIn(root, { document: "reveng/analyses/.attempts/missing.md" });
+      assert.equal(result.output.problems[0].check, "request");
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+
+    test("moves the canonical file when the request has a problem in another field", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      const result = promoteIn(root, { cite: {} });
+      assertOnlyRequestProblems(result, ["cite: must be an object with only kinds or only files"]);
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+
+    test("moves the canonical file when package is missing", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      const result = promoteIn(root, { package: undefined });
+      assertOnlyRequestProblems(result, ["package: required when promote is present"]);
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+
+    test("names the previous document after a canonical file that does not end in .md", () => {
+      const root = promotionWorkspace({ "reveng/notes.txt": "the old text\n", [ATTEMPT]: brokenText });
+      promoteIn(root, { promote: "reveng/notes.txt" });
+      assert.equal(textAt(root, "reveng/.attempts/notes.txt.previous.md"), "the old text\n");
+    });
+
+    test("moves nothing without promote", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      const result = promoteIn(root, { promote: undefined, package: undefined });
+      assert.equal(result.status, 0);
+      assert.equal(textAt(root, CANONICAL), "the old document\n");
+      assert.equal(existsSync(join(root, PREVIOUS)), false);
+    });
+
+    test("moves nothing when the canonical path is a directory", () => {
+      const root = promotionWorkspace({ "reveng/dir/inside.md": "inside\n", [ATTEMPT]: brokenText });
+      promoteIn(root, { promote: "reveng/dir" });
+      assert.equal(textAt(root, "reveng/dir/inside.md"), "inside\n");
+      assert.equal(existsSync(join(root, "reveng/.attempts")), false);
+    });
+
+    test("blocks without a crash when promote has no workspace to resolve against", () => {
+      const result = promoteIn(workspace, { workspace: undefined });
+      assert.equal(result.status, 0);
+      assert.deepEqual(requestMessages(result), ["workspace: missing"]);
+    });
+
+    test("blocks without a crash when the request has no document to put the problems beside", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      const result = promoteIn(root, { document: undefined });
+      assert.equal(result.status, 0);
+      assert.deepEqual(requestMessages(result), ["document: missing"]);
+      assert.equal(textAt(root, PREVIOUS), "the old document\n");
+    });
+  });
+
+  describe("the problems file", () => {
+    const PROBLEMS = `${ATTEMPT}.problems.json`;
+
+    function problemsFileOf(root) {
+      return JSON.parse(textAt(root, PROBLEMS));
+    }
+
+    test("writes every problem next to the document when the check blocks", () => {
+      const root = promotionWorkspace({ [ATTEMPT]: brokenText });
+      const result = promoteIn(root);
+      assert.equal(result.output.verdict, "blocked");
+      assert.deepEqual(problemsFileOf(root), problemsOf(result));
+      assert.equal(problemsFileOf(root).length, 1);
+    });
+
+    test("writes an empty array when the check passes", () => {
+      const root = promotionWorkspace();
+      assert.equal(promoteIn(root).output.verdict, "ok");
+      assert.deepEqual(problemsFileOf(root), []);
+    });
+
+    test("replaces the problems of an earlier check", () => {
+      const root = promotionWorkspace({ [ATTEMPT]: brokenText });
+      promoteIn(root);
+      assert.equal(problemsFileOf(root).length, 1);
+      writeFileIn(root, ATTEMPT, attemptText);
+      promoteIn(root);
+      assert.deepEqual(problemsFileOf(root), []);
+    });
+
+    test("holds the problems in line order, as the output lists them", () => {
+      const body = changeValid(`${FLOWS}\n\n`, "").replace("The sample", "{{ The sample");
+      const text = `---\n${body}\n## 4. Notes\n\nText.\n`.replaceAll("../evidence/", "../../evidence/");
+      const root = promotionWorkspace({ [ATTEMPT]: text });
+      const result = promoteIn(root);
+      assert.ok(problemsOf(result).length >= 5);
+      assert.deepEqual(problemsFileOf(root), problemsOf(result));
+    });
+
+    test("holds every problem when the output lists 100 and omits the rest", () => {
+      const text = changeValid(`${SUMMARY}\n`, `${SUMMARY}\n${"{{\n".repeat(150)}`).replaceAll(
+        "../evidence/",
+        "../../evidence/",
+      );
+      const root = promotionWorkspace({ [ATTEMPT]: text });
+      const result = promoteIn(root);
+      assert.equal(problemsOf(result).length, 100);
+      assert.equal(result.output.omitted, 50);
+      const written = problemsFileOf(root);
+      assert.equal(written.length, 150);
+      assert.deepEqual(written.slice(0, 100), problemsOf(result));
+      assert.ok(written.every((problem) => problem.check === "placeholder"));
+    });
+
+    test("holds every problem when the byte limit drops some from the output", () => {
+      const extraHeadings = `\n## ${"€".repeat(300)}\n\nx\n`.repeat(120);
+      const root = promotionWorkspace({ [ATTEMPT]: `${attemptText}${extraHeadings}` });
+      const result = promoteIn(root);
+      assert.ok(result.output.omitted > 0);
+      assert.equal(problemsFileOf(root).length, problemsOf(result).length + result.output.omitted);
+    });
+
+    test("cuts each message to 300 characters", () => {
+      const longHeading = `## ${"x".repeat(400)}`;
+      const root = promotionWorkspace({ [ATTEMPT]: `${attemptText}\n${longHeading}\n\nx\n` });
+      promoteIn(root);
+      const [problem] = problemsFileOf(root);
+      assert.equal(Array.from(problem.message).length, 300);
+      assert.ok(problem.message.startsWith(`extra heading "## ${"x".repeat(50)}`));
+    });
+
+    test("holds a request problem at line 0", () => {
+      const root = promotionWorkspace();
+      promoteIn(root, { cite: {} });
+      assert.deepEqual(problemsFileOf(root), [
+        { line: 0, check: "request", message: "cite: must be an object with only kinds or only files" },
+      ]);
+    });
+
+    test("is written when package is missing", () => {
+      const root = promotionWorkspace();
+      promoteIn(root, { package: undefined });
+      assert.deepEqual(problemsFileOf(root).map((problem) => problem.message), [
+        "package: required when promote is present",
+      ]);
+    });
+
+    test("is not written without promote", () => {
+      const root = promotionWorkspace({ [ATTEMPT]: brokenText });
+      assert.equal(promoteIn(root, { promote: undefined, package: undefined }).output.verdict, "blocked");
+      assert.equal(existsSync(join(root, PROBLEMS)), false);
+    });
+
+    test("is not written when the directory of the document does not exist", () => {
+      const root = promotionWorkspace();
+      const result = promoteIn(root, { document: "no/such/directory/attempt.md" });
+      assert.equal(result.status, 0);
+      assert.equal(result.output.problems[0].check, "request");
+      assert.equal(existsSync(join(root, "no")), false);
+    });
+  });
+});
