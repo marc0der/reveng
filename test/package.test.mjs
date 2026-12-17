@@ -504,6 +504,12 @@ describe("checkPackage evidence rules", () => {
     assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 5. Conflicts`]);
   });
 
+  test("names a heading demoted to a lower level", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 5. Conflicts\n", "### 5. Conflicts\n"));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 5. Conflicts`]);
+  });
+
   for (const kind of KINDS) {
     test(`names a ranking without ${kind}`, () => {
       const copy = copyPackage();
