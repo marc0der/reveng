@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { scanLines, secondLevelHeadings } from "../scripts/lib/markdown.mjs";
+
+function scan(text) {
+  return scanLines(text.split("\n"));
+}
+
+function proseOf(text) {
+  return scan(text).map((line) => line.prose);
+}
+
+describe("scanLines numbering", () => {
+  test("numbers the lines from 1 and keeps their text", () => {
+    const lines = scan("a\n\nb");
+    assert.deepEqual(
+      lines.map((line) => [line.number, line.text]),
+      [
+        [1, "a"],
+        [2, ""],
+        [3, "b"],
+      ],
+    );
+  });
+
+  test("scans an empty list of lines", () => {
+    assert.deepEqual(scanLines([]), []);
+  });
+});
+
+describe("scanLines fenced blocks", () => {
+  test("marks the opening line, the content and the closing line with the info string", () => {
+    const lines = scan("before\n```mermaid\nflowchart LR\n```\nafter");
+    assert.deepEqual(
+      lines.map((line) => line.fence),
+      [
+        undefined,
+        { info: "mermaid", line: 2 },
+        { info: "mermaid", line: 2 },
+        { info: "mermaid", line: 2 },
+        undefined,
+      ],
+    );
+  });
+
+  test("gives a fence without an info string the info string \"\"", () => {
+    assert.deepEqual(scan("```\nx\n```")[1].fence, { info: "", line: 1 });
+  });
+
+  test("trims the info string and keeps a word after the first", () => {
+    assert.equal(scan("```   mermaid  \nx\n```")[0].fence.info, "mermaid");
+    assert.equal(scan("```js title=a\nx\n```")[0].fence.info, "js title=a");
+  });
+
+  test("marks a tilde fence", () => {
+    assert.deepEqual(scan("~~~text\nx\n~~~")[1].fence, { info: "text", line: 1 });
+  });
+
+  test("gives two blocks in a row each its own opening line", () => {
+    const lines = scan("```a\nx\n```\n```b\ny\n```");
+    assert.deepEqual(
+      lines.map((line) => line.fence),
+      [
+        { info: "a", line: 1 },
+        { info: "a", line: 1 },
+        { info: "a", line: 1 },
+        { info: "b", line: 4 },
+        { info: "b", line: 4 },
+        { info: "b", line: 4 },
+      ],
+    );
+  });
+
+  test("keeps a fence open to the end of the text when nothing closes it", () => {
+    const lines = scan("```mermaid\nx\ny");
+    assert.ok(lines.every((line) => line.fence?.line === 1));
+  });
+
+  test("keeps a fence open past a shorter fence line", () => {
+    const lines = scan("````md\n```\ninner\n```\n````\nafter");
+    assert.ok(lines.slice(0, 5).every((line) => line.fence?.line === 1));
+    assert.equal(lines[5].fence, undefined);
+  });
+
+  test("does not open a backtick fence whose info string holds a backtick", () => {
+    assert.equal(scan("```a`b")[0].fence, undefined);
+  });
+
+  test("gives a fence line and fenced content an empty prose", () => {
+    const lines = scan("```\n`a` {{ b }}\n```");
+    assert.deepEqual(
+      lines.map((line) => line.prose),
+      ["", "", ""],
+    );
+  });
+});
+
+describe("scanLines code spans", () => {
+  test("blanks a code span with its backticks, to the same length", () => {
+    const [line] = scan("a `b` c");
+    assert.equal(line.prose, "a     c");
+    assert.equal(line.prose.length, line.text.length);
+  });
+
+  test("leaves the text outside a span", () => {
+    assert.deepEqual(proseOf("x `{{` y {{ z"), [`x${" ".repeat(6)}y {{ z`]);
+  });
+
+  test("blanks each span of a line", () => {
+    assert.deepEqual(proseOf("`a` b `c`"), ["    b    "]);
+  });
+
+  test("closes a span with a run of the same length", () => {
+    assert.deepEqual(proseOf("``a`b`` c"), ["        c"]);
+  });
+
+  test("does not close a span with a run of another length", () => {
+    assert.deepEqual(proseOf("``a` b"), ["``a` b"]);
+    assert.deepEqual(proseOf("`a`` b"), ["`a`` b"]);
+  });
+
+  test("closes a span at the first run of its length", () => {
+    assert.deepEqual(proseOf("`a` b ` c"), ["    b ` c"]);
+  });
+
+  test("keeps an unclosed backtick", () => {
+    assert.deepEqual(proseOf("a ` b"), ["a ` b"]);
+  });
+
+  test("does not open a span with an escaped backtick", () => {
+    assert.deepEqual(proseOf("\\`a\\` b"), ["\\`a\\` b"]);
+  });
+
+  test("opens a span after an escaped backslash", () => {
+    assert.deepEqual(proseOf("\\\\`a` b"), ["\\\\    b"]);
+  });
+
+  test("reads a backslash inside a span as a literal character", () => {
+    assert.deepEqual(proseOf("`a\\` b"), ["     b"]);
+  });
+
+  test("keeps a trailing backslash", () => {
+    assert.deepEqual(proseOf("a\\"), ["a\\"]);
+  });
+
+  test("keeps the length of a line with an astral character in a span", () => {
+    const [line] = scan("`😀` x");
+    assert.equal(line.prose.length, line.text.length);
+    assert.equal(line.prose.trim(), "x");
+  });
+
+  test("opens no span across lines", () => {
+    assert.deepEqual(proseOf("`a\nb`"), ["`a", "b`"]);
+  });
+});
+
+describe("secondLevelHeadings", () => {
+  test("lists the line and the trimmed text of each ## heading", () => {
+    assert.deepEqual(secondLevelHeadings(scan("# T\n\n## One   \ntext\n## Two")), [
+      { line: 3, text: "## One" },
+      { line: 5, text: "## Two" },
+    ]);
+  });
+
+  test("skips # and ### headings and a ## without a space or text", () => {
+    assert.deepEqual(secondLevelHeadings(scan("# a\n### b\n#### c\n##d\n##\n## \n## ok")), [
+      { line: 7, text: "## ok" },
+    ]);
+  });
+
+  test("skips a ## line inside a fenced block and lists one after it", () => {
+    assert.deepEqual(secondLevelHeadings(scan("```\n## no\n```\n## yes")), [
+      { line: 4, text: "## yes" },
+    ]);
+  });
+
+  test("lists nothing for no lines", () => {
+    assert.deepEqual(secondLevelHeadings([]), []);
+  });
+});

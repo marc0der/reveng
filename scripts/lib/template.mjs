@@ -1,4 +1,5 @@
 import { parseDocument } from "yaml";
+import { scanLines, secondLevelHeadings } from "./markdown.mjs";
 
 const FRONTMATTER_FENCE = "---";
 const REQUIRED_KEYS = ["document", "ids"];
@@ -8,9 +9,6 @@ const PREFIX_FORM = /^[A-Z]{2,4}$/;
 const OPEN_CONFLICTS = "## Open conflicts";
 const SOURCES = "## Sources";
 const CLOSING_HEADINGS = [OPEN_CONFLICTS, SOURCES];
-const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-const SECOND_LEVEL_HEADING = /^##[ \t]+\S/;
 
 function isMapping(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -44,30 +42,6 @@ function readFrontmatter(source) {
   }
   if (!isMapping(frontmatter)) return { problems: ["frontmatter is not a mapping"] };
   return { frontmatter, problems: [] };
-}
-
-function opensFence(match) {
-  return match !== null && !(match[1][0] === "`" && match[2].includes("`"));
-}
-
-function closesFence(line, fence) {
-  const match = FENCE_CLOSING.exec(line);
-  return match !== null && match[1][0] === fence[0] && match[1].length >= fence.length;
-}
-
-function secondLevelHeadings(body) {
-  const headings = [];
-  let fence;
-  for (const line of body) {
-    if (fence !== undefined) {
-      if (closesFence(line, fence)) fence = undefined;
-      continue;
-    }
-    const opening = FENCE_OPENING.exec(line);
-    if (opensFence(opening)) fence = opening[1];
-    else if (SECOND_LEVEL_HEADING.test(line)) headings.push(line.trimEnd());
-  }
-  return headings;
 }
 
 function readEntry(prefix, entry, headings) {
@@ -157,7 +131,7 @@ function checkDocumentName(frontmatter, fileName) {
 
 export function parseTemplate(text, fileName) {
   const { source, body } = splitFrontmatter(text.replace(/\r\n/g, "\n").split("\n"));
-  const headings = secondLevelHeadings(body);
+  const headings = secondLevelHeadings(scanLines(body)).map((heading) => heading.text);
   const template = { document: null, ids: {}, conflictPrefix: null, headings };
   const { frontmatter, problems } = readFrontmatter(source);
   if (frontmatter === undefined) return { template, problems };
