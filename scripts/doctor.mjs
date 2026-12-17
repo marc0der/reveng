@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { loadMermaidParser } from "./lib/mermaid.mjs";
 
 function checkPackage(request) {
   try {
@@ -139,6 +140,22 @@ function checkDependencies(request) {
   }
 }
 
+const MERMAID_SAMPLE = "flowchart LR\n  A --> B";
+
+async function checkMermaid(request, dependencies) {
+  const named = (status, detail) => ({ name: "mermaid", status, detail });
+  if (dependencies.status === "fail") {
+    return named("fail", dependencies.detail);
+  }
+  try {
+    const { parse, version } = await loadMermaidParser(join(request.packageRoot, "package.json"));
+    await parse(MERMAID_SAMPLE);
+    return named("ok", `mermaid ${version}`);
+  } catch (error) {
+    return named("fail", error.message);
+  }
+}
+
 const MANIFEST_FILE = "reveng.yaml";
 const MAXIMUM_REPORTED_ERRORS = 3;
 
@@ -221,6 +238,7 @@ const checks = [
   checkScripts(request),
   checkWorkspace(request),
   dependencies,
+  await checkMermaid(request, dependencies),
   checkManifest(request, dependencies),
 ];
 const verdict = checks.some((check) => check.status === "fail") ? "blocked" : "ok";
