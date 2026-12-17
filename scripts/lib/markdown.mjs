@@ -75,6 +75,23 @@ export function scanLines(lines) {
   });
 }
 
+export function fencedBlocks(scannedLines) {
+  const blocks = [];
+  for (const line of scannedLines) {
+    if (line.fence === undefined) continue;
+    if (line.number === line.fence.line) {
+      const marker = FENCE_OPENING.exec(line.text)[1];
+      blocks.push({ info: line.fence.info, line: line.number, marker, inside: [] });
+    } else {
+      blocks.at(-1).inside.push(line);
+    }
+  }
+  return blocks.map(({ info, line, marker, inside }) => {
+    const closed = inside.length > 0 && closesFence(inside.at(-1).text, marker);
+    return { info, line, content: closed ? inside.slice(0, -1) : inside };
+  });
+}
+
 export function secondLevelHeadings(scannedLines) {
   return scannedLines
     .filter((line) => line.fence === undefined && SECOND_LEVEL_HEADING.test(line.text))

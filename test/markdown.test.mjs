@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { scanLines, secondLevelHeadings, splitLines } from "../scripts/lib/markdown.mjs";
+import { fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "../scripts/lib/markdown.mjs";
 
 function scan(text) {
   return scanLines(text.split("\n"));
@@ -169,6 +169,66 @@ describe("scanLines code spans", () => {
 
   test("opens no span across lines", () => {
     assert.deepEqual(proseOf("`a\nb`"), ["`a", "b`"]);
+  });
+});
+
+describe("fencedBlocks", () => {
+  function blocksOf(text) {
+    return fencedBlocks(scan(text)).map(({ info, line, content }) => ({
+      info,
+      line,
+      content: content.map((contentLine) => contentLine.text),
+    }));
+  }
+
+  test("lists the info string, the opening line and the lines between the fences", () => {
+    assert.deepEqual(blocksOf("before\n```mermaid\nflowchart LR\n  A --> B\n```\nafter"), [
+      { info: "mermaid", line: 2, content: ["flowchart LR", "  A --> B"] },
+    ]);
+  });
+
+  test("lists nothing for a text without a fence and for no lines", () => {
+    assert.deepEqual(blocksOf("a\n\nb"), []);
+    assert.deepEqual(fencedBlocks([]), []);
+  });
+
+  test("gives a block with no content an empty list", () => {
+    assert.deepEqual(blocksOf("```mermaid\n```"), [{ info: "mermaid", line: 1, content: [] }]);
+  });
+
+  test("lists blocks in a row in order, each with its own lines", () => {
+    assert.deepEqual(blocksOf("```a\nx\n```\n```b\ny\nz\n```"), [
+      { info: "a", line: 1, content: ["x"] },
+      { info: "b", line: 4, content: ["y", "z"] },
+    ]);
+  });
+
+  test("lists a block that a tilde fence opens", () => {
+    assert.deepEqual(blocksOf("~~~text\nx\n~~~"), [{ info: "text", line: 1, content: ["x"] }]);
+  });
+
+  test("keeps every line of a block that nothing closes", () => {
+    assert.deepEqual(blocksOf("```mermaid\nx\ny"), [{ info: "mermaid", line: 1, content: ["x", "y"] }]);
+  });
+
+  test("keeps a shorter fence line as content of a block with a longer fence", () => {
+    assert.deepEqual(blocksOf("````md\n```\ninner\n```\n````\nafter"), [
+      { info: "md", line: 1, content: ["```", "inner", "```"] },
+    ]);
+  });
+
+  test("keeps a last line that looks like a closing fence but is too short to close", () => {
+    assert.deepEqual(blocksOf("````mermaid\nx\n```"), [
+      { info: "mermaid", line: 1, content: ["x", "```"] },
+    ]);
+  });
+
+  test("gives each content line its number and its empty prose", () => {
+    const [block] = fencedBlocks(scan("a\n```\n`x`\n```"));
+    assert.deepEqual(
+      block.content.map((line) => [line.number, line.prose]),
+      [[3, ""]],
+    );
   });
 });
 
