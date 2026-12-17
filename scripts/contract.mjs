@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
+import { scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
 import { parseTemplate } from "./lib/template.mjs";
 
 const MAXIMUM_LISTED_PROBLEMS = 100;
@@ -8,6 +9,8 @@ const MAXIMUM_OUTPUT_BYTES = 61_440;
 const REQUIRED_STRING_FIELDS = ["workspace", "document", "template"];
 const OPTIONAL_STRING_FIELDS = ["manifest", "promote", "package"];
 const CITE_FORMS = ["kinds", "files"];
+const FRONTMATTER_FENCE = "---";
+const PLACEHOLDER_MARKER = /\{\{|\}\}|<!--/g;
 
 function isMapping(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -96,6 +99,109 @@ function checkRequest(input) {
   };
 }
 
+function documentProblem(check, line, message) {
+  return { line, check, message };
+}
+
+function checkFrontmatter(lines) {
+  if (lines[0].text.trimEnd() !== FRONTMATTER_FENCE) return [];
+  const message = "the attempt starts with frontmatter; leave it out, promotion adds it";
+  return [documentProblem("frontmatter", 1, message)];
+}
+
+function longestIncreasingPositions(values) {
+  const lengths = [];
+  const previous = [];
+  values.forEach((value, index) => {
+    lengths[index] = 1;
+    previous[index] = -1;
+    for (let before = 0; before < index; before += 1) {
+      if (values[before] < value && lengths[before] + 1 > lengths[index]) {
+        lengths[index] = lengths[before] + 1;
+        previous[index] = before;
+      }
+    }
+  });
+  const positions = new Set();
+  let position = lengths.indexOf(Math.max(...lengths));
+  while (position !== -1) {
+    positions.add(position);
+    position = previous[position];
+  }
+  return positions;
+}
+
+function misplacedHeadings(headings, templateHeadings) {
+  const templatePositions = headings.map((heading) => templateHeadings.indexOf(heading.text));
+  const inOrder = longestIncreasingPositions(templatePositions);
+  return headings.flatMap((heading, index) => {
+    if (inOrder.has(index)) return [];
+    const previous = templateHeadings[templatePositions[index] - 1];
+    const place = previous === undefined ? "first" : `after ${JSON.stringify(previous)}`;
+    const quoted = JSON.stringify(heading.text);
+    const message = `misplaced heading ${quoted}: the template puts it ${place}`;
+    return [documentProblem("heading", heading.line, message)];
+  });
+}
+
+function checkHeadings(headings, templateHeadings) {
+  const problems = [];
+  const firstOccurrences = [];
+  const seen = new Set();
+  for (const heading of headings) {
+    const quoted = JSON.stringify(heading.text);
+    if (!templateHeadings.includes(heading.text)) {
+      const message = `extra heading ${quoted}: the template has no such ## heading`;
+      problems.push(documentProblem("heading", heading.line, message));
+    } else if (seen.has(heading.text)) {
+      const message = `repeated heading ${quoted}: write it once`;
+      problems.push(documentProblem("heading", heading.line, message));
+    } else {
+      seen.add(heading.text);
+      firstOccurrences.push(heading);
+    }
+  }
+  for (const text of templateHeadings) {
+    if (!seen.has(text)) {
+      problems.push(documentProblem("heading", 0, `missing heading ${JSON.stringify(text)}`));
+    }
+  }
+  problems.push(...misplacedHeadings(firstOccurrences, templateHeadings));
+  return problems;
+}
+
+function checkEmptySections(lines, headings) {
+  return headings.flatMap((heading, index) => {
+    const next = headings[index + 1];
+    const body = lines.slice(heading.line, next === undefined ? lines.length : next.line - 1);
+    if (body.some((line) => line.text.trim() !== "")) return [];
+    const quoted = JSON.stringify(heading.text);
+    const message = `empty section ${quoted}: write its content, or None found. or Not established`;
+    return [documentProblem("heading", heading.line, message)];
+  });
+}
+
+function checkPlaceholders(lines) {
+  return lines.flatMap(({ number, prose }) =>
+    [...prose.matchAll(PLACEHOLDER_MARKER)].map((marker) => {
+      const column = marker.index + 1;
+      const message = `${JSON.stringify(marker[0])} at column ${column}: fill in or remove it`;
+      return documentProblem("placeholder", number, message);
+    }),
+  );
+}
+
+function checkDocument(documentText, template) {
+  const lines = scanLines(splitLines(documentText));
+  const headings = secondLevelHeadings(lines);
+  return [
+    ...checkFrontmatter(lines),
+    ...checkHeadings(headings, template.headings),
+    ...checkEmptySections(lines, headings),
+    ...checkPlaceholders(lines),
+  ];
+}
+
 function cutMessage(message) {
   const characters = Array.from(message);
   if (characters.length <= MAXIMUM_MESSAGE_CHARACTERS) return message;
@@ -123,5 +229,7 @@ function renderResult(orderedProblems, promoted) {
   }
 }
 
-const { problems } = checkRequest(readFileSync(0, "utf8"));
+const request = checkRequest(readFileSync(0, "utf8"));
+const problems =
+  request.problems.length > 0 ? request.problems : checkDocument(request.documentText, request.template);
 process.stdout.write(renderResult(orderProblems(problems), null));

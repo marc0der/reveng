@@ -14,11 +14,15 @@ const sample = readFileSync(
   fileURLToPath(new URL(`contract/${SAMPLE_FILE}`, import.meta.url)),
   "utf8",
 );
+const validDocument = readFileSync(
+  fileURLToPath(new URL("contract/valid-document.md", import.meta.url)),
+  "utf8",
+);
 const OUTPUT_LIMIT_BYTES = 61_440;
 
 const workspace = mkdtempSync(join(tmpdir(), "reveng-contract-"));
 mkdirSync(join(workspace, "out"));
-writeFileSync(join(workspace, "out/document.md"), "# Document\n");
+writeFileSync(join(workspace, "out/document.md"), validDocument);
 
 after(() => {
   rmSync(workspace, { recursive: true, force: true });
@@ -467,5 +471,488 @@ describe("contract script output limit boundary", () => {
     assert.equal(result.output.problems.length, total - 1);
     assert.equal(result.output.omitted, 1);
     assert.doesNotMatch(result.output.problems.at(-1).message, /exactly one prefix/);
+  });
+});
+
+let attemptCount = 0;
+
+function runText(text, changes = {}) {
+  attemptCount += 1;
+  const document = `out/attempt-${attemptCount}.md`;
+  writeFileSync(join(workspace, document), text);
+  return run({ document, ...changes });
+}
+
+function problemsOf(result) {
+  return result.output.problems;
+}
+
+function checksAndLines(result) {
+  return problemsOf(result).map((problem) => `${problem.check}:${problem.line}`);
+}
+
+function lineNumbersOf(text, line) {
+  const numbers = [];
+  text.split("\n").forEach((candidate, index) => {
+    if (candidate === line) numbers.push(index + 1);
+  });
+  assert.notEqual(numbers.length, 0, `the text holds the line ${line}`);
+  return numbers;
+}
+
+function lineNumberOf(text, line) {
+  return lineNumbersOf(text, line)[0];
+}
+
+function withLine(number, replacement, text = validDocument) {
+  const lines = text.split("\n");
+  lines[number - 1] = replacement;
+  return lines.join("\n");
+}
+
+function changeValid(from, to) {
+  assert.ok(validDocument.includes(from), `the valid document holds ${from}`);
+  return validDocument.replace(from, to);
+}
+
+function reordered(headings) {
+  const [head, ...sections] = validDocument.split(/^(?=## )/m);
+  const sectionOf = (heading) => sections.find((section) => section.startsWith(`${heading}\n`));
+  return head + headings.map((heading) => `${sectionOf(heading).trimEnd()}\n\n`).join("");
+}
+
+const SUMMARY_LINE = 5;
+const SUMMARY = "## 1. Summary";
+const ITEMS = "## 2. Items";
+const FLOWS = "## 3. Flows";
+const OPEN_CONFLICTS = "## Open conflicts";
+const SOURCES = "## Sources";
+
+describe("contract script with the valid document", () => {
+  test("gives the verdict ok and lists nothing for the valid document under out/", () => {
+    assert.equal(lineNumberOf(validDocument, SUMMARY), 3);
+    const result = run();
+    assert.deepEqual(result.output, { verdict: "ok", problems: [], omitted: 0, promoted: null });
+  });
+
+  test("gives the verdict ok for the valid document with CRLF line endings", () => {
+    const result = runText(validDocument.replaceAll("\n", "\r\n"));
+    assert.deepEqual(problemsOf(result), []);
+  });
+
+  test("reads fenced blocks in a CRLF document as fenced", () => {
+    const fenced = "Text.\n\n```text\n{{ x }}\n## Not a heading\n```";
+    const result = runText(withLine(SUMMARY_LINE, fenced).replaceAll("\n", "\r\n"));
+    assert.deepEqual(problemsOf(result), []);
+  });
+
+  test("reports every template heading as missing for an empty document", () => {
+    for (const text of ["", "\n\n", "# Sample analysis\n"]) {
+      assert.deepEqual(
+        problemsOf(runText(text)),
+        [SUMMARY, ITEMS, FLOWS, OPEN_CONFLICTS, SOURCES].map((heading) => ({
+          line: 0,
+          check: "heading",
+          message: `missing heading "${heading}"`,
+        })),
+        JSON.stringify(text),
+      );
+    }
+  });
+
+  test("gives the verdict ok for the valid document without a final newline", () => {
+    assert.deepEqual(problemsOf(runText(validDocument.trimEnd())), []);
+  });
+
+  test("skips every document check after a request problem", () => {
+    const text = withLine(SUMMARY_LINE, "{{ x }}");
+    const result = runText(text, { cite: {} });
+    assertOnlyRequestProblems(result, ["cite: must be an object with only kinds or only files"]);
+  });
+
+  test("skips every document check when the template has a problem", () => {
+    const template = writeTemplate(changeSample("document: sample-analysis", "document: other"));
+    const result = runText(withLine(SUMMARY_LINE, "{{ x }}"), { template });
+    assert.ok(problemsOf(result).length > 0);
+    assert.ok(problemsOf(result).every((problem) => problem.check === "request"));
+  });
+});
+
+describe("contract script frontmatter check", () => {
+  const FRONTMATTER_MESSAGE = "the attempt starts with frontmatter; leave it out, promotion adds it";
+
+  test("reports a frontmatter problem at line 1 when line 1 is ---", () => {
+    const text = `---\nreveng:\n  document: sample-analysis\n---\n${validDocument}`;
+    assert.deepEqual(problemsOf(runText(text)), [
+      { line: 1, check: "frontmatter", message: FRONTMATTER_MESSAGE },
+    ]);
+  });
+
+  test("reports a frontmatter problem when line 1 is --- with trailing spaces", () => {
+    assert.deepEqual(checksAndLines(runText(`---  \t\n${validDocument}`)), ["frontmatter:1"]);
+  });
+
+  test("reports no frontmatter problem for a --- line below line 1", () => {
+    const text = changeValid("# Sample analysis\n", "# Sample analysis\n\n---\n");
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+
+  test("reports no frontmatter problem when a blank line comes before ---", () => {
+    assert.deepEqual(problemsOf(runText(`\n---\n${validDocument}`)), []);
+  });
+
+  test("reports no frontmatter problem for a line that only starts with ---", () => {
+    for (const first of ["----", "--- title", "-- -"]) {
+      assert.deepEqual(problemsOf(runText(`${first}\n${validDocument}`)), [], first);
+    }
+  });
+});
+
+describe("contract script heading check", () => {
+  test("reports a missing heading at line 0, quoting it", () => {
+    const result = runText(changeValid(`${FLOWS}\n\n`, ""));
+    assert.deepEqual(problemsOf(result), [
+      { line: 0, check: "heading", message: `missing heading "${FLOWS}"` },
+    ]);
+  });
+
+  test("reports each missing heading in template order", () => {
+    const text = changeValid(`${SOURCES}\n\n`, "").replace(`${SUMMARY}\n\n`, "");
+    assert.deepEqual(
+      problemsOf(runText(text)).map((problem) => [problem.line, problem.message]),
+      [
+        [0, `missing heading "${SUMMARY}"`],
+        [0, `missing heading "${SOURCES}"`],
+      ],
+    );
+  });
+
+  test("reports an extra heading at its line, quoting it", () => {
+    const text = changeValid(`${OPEN_CONFLICTS}\n`, "## 4. Notes\n\nSome notes.\n\n## Open conflicts\n");
+    const result = runText(text);
+    assert.deepEqual(problemsOf(result), [
+      {
+        line: lineNumberOf(text, "## 4. Notes"),
+        check: "heading",
+        message: 'extra heading "## 4. Notes": the template has no such ## heading',
+      },
+    ]);
+  });
+
+  for (const [name, renamed] of [
+    ["a number", "## 2. Item"],
+    ["a case", "## 2. items"],
+    ["a space", "##  2. Items"],
+    ["a suffix", "## 2. Items and more"],
+  ]) {
+    test(`reports a heading that differs by ${name} as missing and extra`, () => {
+      const text = changeValid(`${ITEMS}\n`, `${renamed}\n`);
+      const quoted = JSON.stringify(renamed);
+      assert.deepEqual(
+        problemsOf(runText(text)).map((problem) => [problem.line, problem.message]),
+        [
+          [0, `missing heading "${ITEMS}"`],
+          [
+            lineNumberOf(text, renamed),
+            `extra heading ${quoted}: the template has no such ## heading`,
+          ],
+        ],
+      );
+    });
+  }
+
+  test("reports each repeat of a heading at its line, not the first one", () => {
+    const text = changeValid(
+      `${OPEN_CONFLICTS}\n`,
+      `${ITEMS}\n\nMore.\n\n${ITEMS}\n\nAgain.\n\n${OPEN_CONFLICTS}\n`,
+    );
+    const [, ...repeats] = lineNumbersOf(text, ITEMS);
+    assert.equal(repeats.length, 2);
+    assert.deepEqual(
+      problemsOf(runText(text)),
+      repeats.map((line) => ({
+        line,
+        check: "heading",
+        message: `repeated heading "${ITEMS}": write it once`,
+      })),
+    );
+  });
+
+  test("reports a heading that sits before a heading it must follow as misplaced", () => {
+    const text = reordered([FLOWS, SUMMARY, ITEMS, OPEN_CONFLICTS, SOURCES]);
+    assert.deepEqual(problemsOf(runText(text)), [
+      {
+        line: lineNumberOf(text, FLOWS),
+        check: "heading",
+        message: `misplaced heading "${FLOWS}": the template puts it after "${ITEMS}"`,
+      },
+    ]);
+  });
+
+  test("reports one misplaced heading for a swapped pair, naming where it belongs", () => {
+    const text = reordered([ITEMS, SUMMARY, FLOWS, OPEN_CONFLICTS, SOURCES]);
+    assert.deepEqual(problemsOf(runText(text)), [
+      {
+        line: lineNumberOf(text, SUMMARY),
+        check: "heading",
+        message: `misplaced heading "${SUMMARY}": the template puts it first`,
+      },
+    ]);
+  });
+
+  test("reports the last two headings in the wrong order as one misplaced heading", () => {
+    const text = reordered([SUMMARY, ITEMS, FLOWS, SOURCES, OPEN_CONFLICTS]);
+    assert.deepEqual(problemsOf(runText(text)), [
+      {
+        line: lineNumberOf(text, OPEN_CONFLICTS),
+        check: "heading",
+        message: `misplaced heading "${OPEN_CONFLICTS}": the template puts it after "${FLOWS}"`,
+      },
+    ]);
+  });
+
+  test("reports a reversed document as every heading but one misplaced", () => {
+    const text = reordered([SOURCES, OPEN_CONFLICTS, FLOWS, ITEMS, SUMMARY]);
+    const result = runText(text);
+    assert.equal(problemsOf(result).length, 4);
+    assert.ok(problemsOf(result).every((problem) => problem.message.startsWith("misplaced heading ")));
+  });
+
+  test("reads a repeat that comes late as repeated, not as misplaced", () => {
+    const text = changeValid(`${SOURCES}\n`, `${SUMMARY}\n\nLate.\n\n${SOURCES}\n`);
+    const [, late] = lineNumbersOf(text, SUMMARY);
+    assert.deepEqual(problemsOf(runText(text)), [
+      { line: late, check: "heading", message: `repeated heading "${SUMMARY}": write it once` },
+    ]);
+  });
+
+  test("ignores trailing spaces on a heading", () => {
+    assert.deepEqual(problemsOf(runText(changeValid(`${ITEMS}\n`, `${ITEMS}  \t\n`))), []);
+  });
+
+  test("leaves the title and the headings below ## free", () => {
+    const text = changeValid(
+      "### FLW-001: Approve an order\n",
+      "# Another title\n\n### FLW-001: Approve an order\n\n#### Detail\n\nText.\n",
+    );
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+
+  test("ignores a ## line inside a fenced block", () => {
+    const text = withLine(SUMMARY_LINE, "Text.\n\n```text\n## Not a heading\n```");
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+
+  test("reads a ## line after a fenced block as a heading", () => {
+    const text = withLine(SUMMARY_LINE, "Text.\n\n```text\nx\n```\n\n## After the fence\n\nMore.");
+    assert.deepEqual(checksAndLines(runText(text)), [`heading:${lineNumberOf(text, "## After the fence")}`]);
+  });
+});
+
+describe("contract script empty section check", () => {
+  function emptySectionMessage(heading) {
+    return `empty section "${heading}": write its content, or None found. or Not established`;
+  }
+
+  function emptySectionProblem(line, heading) {
+    return { line, check: "heading", message: emptySectionMessage(heading) };
+  }
+
+  test("reports a section of only blank lines at its heading", () => {
+    const result = runText(withLine(SUMMARY_LINE, ""));
+    assert.deepEqual(problemsOf(result), [emptySectionProblem(3, SUMMARY)]);
+  });
+
+  test("reports a section of only spaces and tabs", () => {
+    const result = runText(withLine(SUMMARY_LINE, " \t  "));
+    assert.deepEqual(problemsOf(result), [emptySectionProblem(3, SUMMARY)]);
+  });
+
+  test("reports the last section when blank lines follow its heading", () => {
+    const text = `${validDocument.slice(0, validDocument.indexOf("[notes]:"))}\n\n\n`;
+    assert.deepEqual(problemsOf(runText(text)), [
+      emptySectionProblem(lineNumberOf(text, SOURCES), SOURCES),
+    ]);
+  });
+
+  test("reports the last section when its heading ends the document", () => {
+    const text = validDocument.slice(0, validDocument.indexOf(`${SOURCES}\n`) + SOURCES.length);
+    assert.deepEqual(problemsOf(runText(text)), [
+      emptySectionProblem(lineNumberOf(text, SOURCES), SOURCES),
+    ]);
+  });
+
+  test("reports each empty section", () => {
+    const text = withLine(SUMMARY_LINE, "").replace(/^\| .*\n/gm, "").replace(/^\|-.*\n/gm, "");
+    assert.deepEqual(
+      problemsOf(runText(text)).map((problem) => problem.message),
+      [SUMMARY, ITEMS, OPEN_CONFLICTS].map(emptySectionMessage),
+    );
+  });
+
+  test("reports an extra section that is empty as extra and as empty", () => {
+    const text = changeValid(`${OPEN_CONFLICTS}\n`, `## 4. Notes\n\n${OPEN_CONFLICTS}\n`);
+    const line = lineNumberOf(text, "## 4. Notes");
+    assert.deepEqual(
+      problemsOf(runText(text)).map((problem) => [problem.line, problem.message.split(" ")[0]]),
+      [
+        [line, "extra"],
+        [line, "empty"],
+      ],
+    );
+  });
+
+  test("reads a section that holds only a ### heading as written", () => {
+    assert.deepEqual(problemsOf(runText(withLine(SUMMARY_LINE, "### Detail"))), []);
+  });
+
+  test("reads a section that holds only None found. as written", () => {
+    assert.deepEqual(problemsOf(runText(withLine(SUMMARY_LINE, "None found."))), []);
+  });
+
+  test("reads a section that holds only a fenced block as written", () => {
+    assert.deepEqual(problemsOf(runText(withLine(SUMMARY_LINE, "```text\n\n```"))), []);
+  });
+
+  test("reads a section that holds only a comment as written and reports the comment", () => {
+    const result = runText(withLine(SUMMARY_LINE, "<!-- guidance -->"));
+    assert.deepEqual(checksAndLines(result), ["placeholder:5"]);
+  });
+
+  test("keeps a section whole across the ### headings inside it", () => {
+    const text = changeValid(
+      "### FLW-001: Approve an order\n",
+      "### FLW-001: Approve an order\n\n### Detail\n\n",
+    );
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+});
+
+describe("contract script placeholder check", () => {
+  function placeholderProblem(line, marker, column) {
+    return {
+      line,
+      check: "placeholder",
+      message: `${JSON.stringify(marker)} at column ${column}: fill in or remove it`,
+    };
+  }
+
+  test("reports {{ x }} on line 5 as a placeholder problem at line 5", () => {
+    const text = withLine(5, "{{ x }}");
+    assert.equal(text.split("\n")[4], "{{ x }}");
+    const result = runText(text);
+    assert.equal(result.output.verdict, "blocked");
+    assert.deepEqual(problemsOf(result), [
+      placeholderProblem(5, "{{", 1),
+      placeholderProblem(5, "}}", 6),
+    ]);
+  });
+
+  for (const marker of ["{{", "}}", "<!--"]) {
+    test(`reports ${marker} with its line and column`, () => {
+      const result = runText(withLine(SUMMARY_LINE, `Text ${marker} more.`));
+      assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, marker, 6)]);
+    });
+  }
+
+  test("reports the markers of one line in the order they stand", () => {
+    const result = runText(withLine(SUMMARY_LINE, "a }} b {{ c <!-- d"));
+    assert.deepEqual(problemsOf(result), [
+      placeholderProblem(SUMMARY_LINE, "}}", 3),
+      placeholderProblem(SUMMARY_LINE, "{{", 8),
+      placeholderProblem(SUMMARY_LINE, "<!--", 13),
+    ]);
+  });
+
+  test("reports a comment that spans lines once, at the line that opens it", () => {
+    const result = runText(withLine(SUMMARY_LINE, "<!-- guidance\nmore guidance -->"));
+    assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, "<!--", 1)]);
+  });
+
+  test("reports a marker in a table row at the row's line", () => {
+    const row = lineNumberOf(validDocument, "| ITM-001 | Order | [order notes][notes] |");
+    const text = changeValid("| ITM-001 | Order |", "| ITM-001 | {{ item }} |");
+    assert.deepEqual(problemsOf(runText(text)), [
+      placeholderProblem(row, "{{", 13),
+      placeholderProblem(row, "}}", 21),
+    ]);
+  });
+
+  test("reports a marker in a heading below ##", () => {
+    const text = changeValid("### FLW-001: Approve an order", "### FLW-001: {{ name }}");
+    assert.deepEqual(checksAndLines(runText(text)), ["placeholder:15", "placeholder:15"]);
+  });
+
+  test("reports each marker of an unfilled template, and none inside its fenced block", () => {
+    const body = sample.replace(/^---\n[\s\S]*?\n---\n/, "");
+    const reported = checksAndLines(runText(body));
+    const intro = "<!-- A template for the tests of the contract script. Copy this body and fill it in. -->";
+    const summary = "{{ One paragraph that says what the application does. }}";
+    const diagram = "  A[{{ start }}] --> B[{{ end }}]";
+    assert.ok(reported.every((entry) => entry.startsWith("placeholder:")));
+    assert.ok(reported.includes(`placeholder:${lineNumberOf(body, intro)}`));
+    assert.ok(reported.includes(`placeholder:${lineNumberOf(body, summary)}`));
+    assert.ok(!reported.includes(`placeholder:${lineNumberOf(body, diagram)}`));
+  });
+
+  test("skips a marker inside a code span", () => {
+    const text = withLine(SUMMARY_LINE, "Write `{{ x }}`, ``<!-- y``, `}}` and ` a ` in a span.");
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+
+  test("skips a marker inside a fenced block of either fence character", () => {
+    const text = withLine(
+      SUMMARY_LINE,
+      "Text.\n\n```text\n{{ x }}\n<!-- y -->\n```\n\n~~~\n}}\n~~~\n\n````md\n```\n{{ z\n```\n````",
+    );
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+
+  test("reports a marker after a code span on the same line", () => {
+    const result = runText(withLine(SUMMARY_LINE, "`a` {{ b"));
+    assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, "{{", 5)]);
+  });
+
+  test("reports a marker after an unclosed backtick", () => {
+    const result = runText(withLine(SUMMARY_LINE, "`{{ x"));
+    assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, "{{", 2)]);
+  });
+
+  test("reports a marker between escaped backticks", () => {
+    const result = runText(withLine(SUMMARY_LINE, "\\`{{ x\\`"));
+    assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, "{{", 3)]);
+  });
+
+  test("reports a marker after a backtick run that no run of its length closes", () => {
+    const result = runText(withLine(SUMMARY_LINE, "``{{ x`"));
+    assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, "{{", 3)]);
+  });
+
+  test("reports the placeholder at the line of a CRLF document", () => {
+    const text = withLine(SUMMARY_LINE, "Text {{ x").replaceAll("\n", "\r\n");
+    assert.deepEqual(problemsOf(runText(text)), [placeholderProblem(SUMMARY_LINE, "{{", 6)]);
+  });
+});
+
+describe("contract script problem order", () => {
+  test("lists the problems in line order, not in the order the checks found them", () => {
+    const body = changeValid(`${FLOWS}\n\n`, "").replace("The sample", "{{ The sample");
+    const text = `---\n${body}\n## 4. Notes\n\nText.\n`;
+    assert.deepEqual(checksAndLines(runText(text)), [
+      "heading:0",
+      "frontmatter:1",
+      `placeholder:${SUMMARY_LINE + 1}`,
+      `heading:${lineNumberOf(text, "## 4. Notes")}`,
+    ]);
+  });
+
+  test("keeps the order the checks found the problems in for problems of one line", () => {
+    const text = changeValid(`${OPEN_CONFLICTS}\n`, `## 4. {{ Notes\n\n${OPEN_CONFLICTS}\n`);
+    const line = lineNumberOf(text, "## 4. {{ Notes");
+    assert.deepEqual(checksAndLines(runText(text)), [
+      `heading:${line}`,
+      `heading:${line}`,
+      `placeholder:${line}`,
+    ]);
   });
 });
