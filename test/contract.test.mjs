@@ -623,7 +623,7 @@ describe("contract script heading check", () => {
   test("reports each missing heading in template order", () => {
     const text = changeValid(`${SOURCES}\n\n`, "").replace(`${SUMMARY}\n\n`, "");
     assert.deepEqual(
-      problemsOf(runText(text)).map((problem) => [problem.line, problem.message]),
+      problemsOfCheck(runText(text), "heading").map((problem) => [problem.line, problem.message]),
       [
         [0, `missing heading "${SUMMARY}"`],
         [0, `missing heading "${SOURCES}"`],
@@ -774,14 +774,14 @@ describe("contract script empty section check", () => {
 
   test("reports the last section when blank lines follow its heading", () => {
     const text = `${validDocument.slice(0, validDocument.indexOf("[notes]:"))}\n\n\n`;
-    assert.deepEqual(problemsOf(runText(text)), [
+    assert.deepEqual(problemsOfCheck(runText(text), "heading"), [
       emptySectionProblem(lineNumberOf(text, SOURCES), SOURCES),
     ]);
   });
 
   test("reports the last section when its heading ends the document", () => {
     const text = validDocument.slice(0, validDocument.indexOf(`${SOURCES}\n`) + SOURCES.length);
-    assert.deepEqual(problemsOf(runText(text)), [
+    assert.deepEqual(problemsOfCheck(runText(text), "heading"), [
       emptySectionProblem(lineNumberOf(text, SOURCES), SOURCES),
     ]);
   });
@@ -789,7 +789,7 @@ describe("contract script empty section check", () => {
   test("reports each empty section", () => {
     const text = withLine(SUMMARY_LINE, "").replace(/^\| .*\n/gm, "").replace(/^\|-.*\n/gm, "");
     assert.deepEqual(
-      problemsOf(runText(text)).map((problem) => problem.message),
+      problemsOfCheck(runText(text), "heading").map((problem) => problem.message),
       [SUMMARY, ITEMS, OPEN_CONFLICTS].map(emptySectionMessage),
     );
   });
@@ -1273,7 +1273,9 @@ describe("contract script id check", () => {
     const TABLE_START = "| ID | Claim A | Claim B |";
 
     function withOpenConflicts(body) {
-      const before = validDocument.slice(0, validDocument.indexOf(`${OPEN_CONFLICTS}\n`));
+      const before = validDocument
+        .slice(0, validDocument.indexOf(`${OPEN_CONFLICTS}\n`))
+        .replace("[order notes][notes]", "[order notes][notes] [screen][screen]");
       const after = validDocument.slice(validDocument.indexOf(`${SOURCES}\n`));
       return `${before}${OPEN_CONFLICTS}\n\n${body}\n\n${after}`;
     }
@@ -1597,7 +1599,11 @@ describe("contract script item citation check", () => {
 
     test("accepts two citations in one claim", () => {
       const row = "| SCN-001 | One clerk ([a][notes]) ([b][notes]). | Two buttons, as the screen shows. |";
-      assert.deepEqual(problemsOf(runText(changeValid(CONFLICT_ROW, row))), []);
+      const text = changeValid(CONFLICT_ROW, row).replace(
+        "[order notes][notes]",
+        "[order notes][notes] [screen][screen]",
+      );
+      assert.deepEqual(problemsOf(runText(text)), []);
     });
 
     test("reports a row with one citation, at its line", () => {
@@ -1670,6 +1676,390 @@ describe("contract script item citation check", () => {
         .replace("[order notes][notes]", "[order notes][notes] [screen][screen]");
       assert.ok(text.includes("None found."), "the section says None found.");
       assert.deepEqual(problemsOf(runText(text)), []);
+    });
+  });
+});
+
+describe("contract script sources check", () => {
+  const NOTES_DEFINITION = "[notes]: ../evidence/notes.md#L1-L3";
+  const SCREEN_DEFINITION = "[screen]: ../evidence/screen.png";
+  const FLOW_CITATION = "A clerk approves each submitted order ([approval notes][notes]).";
+  const NONE_FOUND = "None found.";
+  const ANCHORLESS_EXTENSIONS = [
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".svg", ".emf", ".wmf",
+    ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".odt", ".odp", ".ods", ".vsd", ".vsdx",
+  ];
+  const ANCHORED_EXTENSIONS = [".md", ".txt", ".html", ".json", ".pngx", ".docm", ".xlsm", ".odg", ".heic", ".jpe"];
+  const USE_LINES = validDocument.split("\n").flatMap((line, index) =>
+    (line.match(/\]\[(?:notes|screen)\]/g) ?? []).map(() => index + 1),
+  );
+
+  function citationProblem(line, message) {
+    return { line, check: "citation", message };
+  }
+
+  const NOT_A_DEFINITION =
+    'this line of "## Sources" is no definition: write [id]: <path>#L<n>, or only None found.';
+  const defineAgain = (id, line) => `[${id}] is defined again: its first definition is on line ${line}`;
+  const unused = (id) =>
+    `[${id}] is defined but no [label][${id}] uses it: use it, or remove the definition`;
+  const undefinedCitation = (id) =>
+    `[${id}] is cited but not defined: define it in "## Sources", or correct the citation`;
+  const noAnchor = (id) => `[${id}] has no line anchor: write #L<n> or #L<n>-L<m>`;
+  const malformedAnchor = (id, anchor) =>
+    `[${id}] has the line anchor ${JSON.stringify(`#${anchor}`)}: write #L<n> or #L<n>-L<m>, and a # in the path as %23`;
+  const reversedAnchor = (id, anchor) => `[${id}] has the line anchor #${anchor}: n must not be above m`;
+  const forbiddenAnchor = (id, extension) =>
+    `[${id}] cites a ${extension} file: leave out the line anchor`;
+  const noPath = (id) => `[${id}] has no path: write [id]: <path>#L<n>`;
+  const spaceInPath = (id) => `[${id}] has a space in its path: write it as %20`;
+  const parenthesisInPath = (id) =>
+    `[${id}] has a parenthesis in its path: write ( as %28 and ) as %29`;
+  const percentInPath = (id) =>
+    `[${id}] has a % in its path that starts no %20, %28, %29, %23 or %25: write it as %25`;
+
+  function withSourcesBody(text, body) {
+    const start = text.lastIndexOf(`${SOURCES}\n`);
+    return `${text.slice(0, start)}${SOURCES}\n\n${body}\n`;
+  }
+
+  const NO_CITATIONS = withSourcesBody(
+    changeValid(" ([notes][notes])", "")
+      .replace("[order notes][notes]", "Not established")
+      .replace(FLOW_CITATION, "Not established.")
+      .replace(/(## Open conflicts\n\n)[\s\S]*?\n(?=## Sources\n)/, `$1${NONE_FOUND}\n\n`),
+    NONE_FOUND,
+  );
+
+  function withExtraSources(definitions, uses = true) {
+    const lines = definitions.map(([id, destination]) => `[${id}]: ${destination}`);
+    const text = changeValid(SCREEN_DEFINITION, [SCREEN_DEFINITION, ...lines].join("\n"));
+    if (!uses) return { text, lines };
+    const citations = definitions.map(([id]) => `[label][${id}]`).join(" ");
+    return { text: text.replace("[order notes][notes]", `[order notes][notes] ${citations}`), lines };
+  }
+
+  function runSource(destination) {
+    const definition = `[notes]: ${destination}`;
+    const text = changeValid(NOTES_DEFINITION, definition);
+    return { line: lineNumberOf(text, definition), result: runText(text) };
+  }
+
+  describe("definition lines", () => {
+    test("accepts the valid document, whose Sources hold two definitions", () => {
+      assert.deepEqual(problemsOfCheck(run(), "citation"), []);
+    });
+
+    test("accepts a Sources section that holds only None found. when nothing is cited", () => {
+      assert.ok(NO_CITATIONS.endsWith(`${SOURCES}\n\n${NONE_FOUND}\n`));
+      assert.deepEqual(problemsOf(runText(NO_CITATIONS)), []);
+    });
+
+    test("accepts None found. with spaces around it and blank lines about it", () => {
+      for (const body of ["None found.  \t", "\n\n  None found.\n\n"]) {
+        assert.deepEqual(problemsOf(runText(withSourcesBody(NO_CITATIONS, body))), [], JSON.stringify(body));
+      }
+    });
+
+    test("reports None found. with other words, at its line", () => {
+      for (const words of ["None found here.", "None found.. ", "Not established", "none found."]) {
+        const text = withSourcesBody(NO_CITATIONS, words);
+        const line = lineNumbersOf(text, words).at(-1);
+        assert.deepEqual(
+          problemsOf(runText(text)),
+          [citationProblem(line, NOT_A_DEFINITION)],
+          words,
+        );
+      }
+    });
+
+    test("reports None found. beside a definition, at its line", () => {
+      const text = changeValid(`${SOURCES}\n\n`, `${SOURCES}\n\n${NONE_FOUND}\n`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, NONE_FOUND), NOT_A_DEFINITION),
+      ]);
+    });
+
+    test("reports each None found. line when it is not alone", () => {
+      const text = withSourcesBody(NO_CITATIONS, `${NONE_FOUND}\n\n${NONE_FOUND}`);
+      const [, ...sourcesLines] = lineNumbersOf(text, NONE_FOUND);
+      assert.equal(sourcesLines.length, 2);
+      assert.deepEqual(
+        problemsOf(runText(text)),
+        sourcesLines.map((line) => citationProblem(line, NOT_A_DEFINITION)),
+      );
+    });
+
+    for (const line of [
+      "Orders are described in the notes.",
+      "notes: ../evidence/notes.md#L1",
+      "[notes] ../evidence/notes.md#L1",
+      "[notes]:",
+      "[]: ../evidence/notes.md#L1",
+      "- [extra]: ../evidence/notes.md#L1",
+      "    [extra]: ../evidence/notes.md#L1",
+      "`[extra]: ../evidence/notes.md#L1`",
+    ]) {
+      test(`reports the line ${JSON.stringify(line)} as no definition, at its line`, () => {
+        const text = changeValid(SCREEN_DEFINITION, `${SCREEN_DEFINITION}\n${line}`);
+        assert.deepEqual(problemsOf(runText(text)), [
+          citationProblem(lineNumberOf(text, line), NOT_A_DEFINITION),
+        ]);
+      });
+    }
+
+    test("reads a fenced block of Sources line by line, and takes no definition in it", () => {
+      const fenced = "```text\n[extra]: ../evidence/notes.md#L1\n```";
+      const text = changeValid(SCREEN_DEFINITION, `${SCREEN_DEFINITION}\n${fenced}`);
+      const first = lineNumberOf(text, "```text");
+      assert.deepEqual(
+        problemsOf(runText(text)),
+        [first, first + 1, first + 2].map((line) => citationProblem(line, NOT_A_DEFINITION)),
+      );
+    });
+
+    test("accepts a definition with up to three leading spaces, trailing spaces and no gap after the colon", () => {
+      for (const definition of [
+        "   [screen]: ../evidence/screen.png",
+        "[screen]: ../evidence/screen.png  \t",
+        "[screen]:../evidence/screen.png",
+        "[screen]:   ../evidence/screen.png",
+      ]) {
+        const text = changeValid(SCREEN_DEFINITION, definition);
+        assert.deepEqual(problemsOf(runText(text)), [], JSON.stringify(definition));
+      }
+    });
+
+    test("reads each Sources section of a document that repeats the heading", () => {
+      const text = `${validDocument}\n${SOURCES}\n\nOrders are described in the notes.\n`;
+      const [, repeated] = lineNumbersOf(text, SOURCES);
+      assert.deepEqual(checksAndLines(runText(text)), [
+        `heading:${repeated}`,
+        `citation:${lineNumberOf(text, "Orders are described in the notes.")}`,
+      ]);
+    });
+
+    test("ends the Sources section at the next ## heading", () => {
+      const text = `${validDocument}\n## 4. Notes\n\nSome text.\n`;
+      const result = runText(text);
+      assert.deepEqual(checksAndLines(result), [`heading:${lineNumberOf(text, "## 4. Notes")}`]);
+    });
+  });
+
+  describe("definitions and uses", () => {
+    test("reports a definition that no citation uses, at its line", () => {
+      const definition = "[extra]: ../evidence/notes.md#L2";
+      const text = changeValid(SCREEN_DEFINITION, `${SCREEN_DEFINITION}\n${definition}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, definition), unused("extra")),
+      ]);
+    });
+
+    test("reports a definition used only in a code span or a fenced block", () => {
+      const definition = "[extra]: ../evidence/notes.md#L2";
+      const text = changeValid(SCREEN_DEFINITION, `${SCREEN_DEFINITION}\n${definition}`).replace(
+        "\n## 2. Items",
+        "\nUse `[a][extra]` here.\n\n```text\n[b][extra]\n```\n\n## 2. Items",
+      );
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, definition), unused("extra")),
+      ]);
+    });
+
+    test("reports a repeated definition at its line, naming the first", () => {
+      const repeat = "[notes]: ../evidence/notes.md#L2";
+      const text = changeValid(SCREEN_DEFINITION, `${SCREEN_DEFINITION}\n${repeat}`);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, repeat), defineAgain("notes", lineNumberOf(text, NOTES_DEFINITION))),
+      ]);
+    });
+
+    test("reports every later definition of one id, each naming the first", () => {
+      const second = "[notes]: ../evidence/notes.md#L2";
+      const third = "[notes]: ../evidence/notes.md#L3";
+      const text = changeValid(SCREEN_DEFINITION, `${SCREEN_DEFINITION}\n${second}\n${third}`);
+      const first = lineNumberOf(text, NOTES_DEFINITION);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, second), defineAgain("notes", first)),
+        citationProblem(lineNumberOf(text, third), defineAgain("notes", first)),
+      ]);
+    });
+
+    test("reports an unused id that is defined twice once as unused and once as repeated", () => {
+      const { text, lines } = withExtraSources(
+        [
+          ["extra", "../evidence/notes.md#L2"],
+          ["extra", "../evidence/notes.md#L3"],
+        ],
+        false,
+      );
+      const [first, second] = lines.map((line) => lineNumberOf(text, line));
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(first, unused("extra")),
+        citationProblem(second, defineAgain("extra", first)),
+      ]);
+    });
+
+    test("reports a citation of an undefined id, at the line of the use", () => {
+      const row = "| ITM-001 | Order | [order notes][missing] |";
+      const text = changeValid("| ITM-001 | Order | [order notes][notes] |", row);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), undefinedCitation("missing")),
+      ]);
+    });
+
+    test("reports each undefined use, even when several share a line", () => {
+      const row = "| ITM-001 | Order | [a][one] [b][notes] [c][two] [d][one] |";
+      const text = changeValid("| ITM-001 | Order | [order notes][notes] |", row);
+      const line = lineNumberOf(text, row);
+      assert.deepEqual(
+        problemsOf(runText(text)),
+        ["one", "two", "one"].map((id) => citationProblem(line, undefinedCitation(id))),
+      );
+    });
+
+    test("compares an id with its definition letter for letter", () => {
+      const row = "| ITM-001 | Order | [order notes][Notes] |";
+      const text = changeValid("| ITM-001 | Order | [order notes][notes] |", row);
+      assert.deepEqual(problemsOf(runText(text)), [
+        citationProblem(lineNumberOf(text, row), undefinedCitation("Notes")),
+      ]);
+    });
+
+    test("reads no use in the path of a definition", () => {
+      const { result } = runSource("../evidence/file[1][2].md#L1");
+      assert.deepEqual(problemsOf(result), []);
+    });
+
+    test("reads no use in a code span or a fenced block, and no placeholder either", () => {
+      const quoted =
+        "Quote `<% x %>`, `{{ x }}` and `a[b][c]` as code.\n\n```text\n<% x %>\n{{ x }}\na[b][c]\n```";
+      const text = changeValid("\n## 2. Items", `\n${quoted}\n\n## 2. Items`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("reports every use as undefined when Sources says only None found.", () => {
+      const result = runText(withSourcesBody(validDocument, NONE_FOUND));
+      assert.deepEqual(
+        problemsOfCheck(result, "citation").map((problem) => problem.line),
+        USE_LINES,
+      );
+      assert.ok(problemsOfCheck(result, "citation").every((problem) => problem.message.endsWith("correct the citation")));
+    });
+
+    test("reports every use as undefined when the document has no Sources section", () => {
+      const result = runText(changeValid(`${SOURCES}\n\n`, ""));
+      assert.deepEqual(
+        problemsOfCheck(result, "citation").map((problem) => problem.line),
+        USE_LINES,
+      );
+    });
+  });
+
+  describe("path and anchor format", () => {
+    test("accepts a line range, a single line and a range of one line", () => {
+      for (const anchor of ["L5", "L2-L2", "L1-L3", "L10-L100", "L7-L8"]) {
+        const { result } = runSource(`../evidence/notes.md#${anchor}`);
+        assert.deepEqual(problemsOf(result), [], anchor);
+      }
+    });
+
+    test("accepts every encoding that the rules allow in one path", () => {
+      const { result } = runSource("../evidence/a%20b%28c%29%23d%25e%2520.md#L1");
+      assert.deepEqual(problemsOf(result), []);
+    });
+
+    for (const destination of [
+      "../evidence/notes.md",
+      "../evidence/page.html",
+      "../evidence/data.json",
+      "../evidence/README",
+      "../evidence/image.png.txt",
+      "../evidence/x.pngx",
+      "../evidence.png/notes",
+      "notes.md",
+    ]) {
+      test(`requires the line anchor of ${destination}`, () => {
+        const { line, result } = runSource(destination);
+        assert.deepEqual(problemsOf(result), [citationProblem(line, noAnchor("notes"))]);
+      });
+    }
+
+    for (const anchor of ["", "L", "1", "L1-3", "l1", "L1-L", "L1-L2-L3", "L1#L2", "L-1", "L1 note", "L1,L2", "b.md#L1"]) {
+      test(`reports the anchor #${anchor} as no line anchor`, () => {
+        const { line, result } = runSource(`../evidence/notes.md#${anchor}`);
+        assert.deepEqual(problemsOf(result), [citationProblem(line, malformedAnchor("notes", anchor))]);
+      });
+    }
+
+    test("reports a range whose first line is above its last line", () => {
+      for (const anchor of ["L3-L1", "L10-L9", "L100000000000000000000-L99999999999999999999"]) {
+        const { line, result } = runSource(`../evidence/notes.md#${anchor}`);
+        assert.deepEqual(problemsOf(result), [citationProblem(line, reversedAnchor("notes", anchor))], anchor);
+      }
+    });
+
+    test("forbids the line anchor for each file kind of the closed list, in any case", () => {
+      assert.equal(ANCHORLESS_EXTENSIONS.length, 23);
+      const extensions = [...ANCHORLESS_EXTENSIONS, ...ANCHORLESS_EXTENSIONS.map((e) => e.toUpperCase())];
+      const definitions = extensions.map((extension, index) => [`f${index}`, `../evidence/file${extension}#L1`]);
+      const { text, lines } = withExtraSources(definitions);
+      assert.deepEqual(
+        problemsOf(runText(text)),
+        extensions.map((extension, index) =>
+          citationProblem(lineNumberOf(text, lines[index]), forbiddenAnchor(`f${index}`, extension.toLowerCase())),
+        ),
+      );
+    });
+
+    test("accepts a file kind of the closed list without a line anchor, in any case", () => {
+      const extensions = [...ANCHORLESS_EXTENSIONS, ...ANCHORLESS_EXTENSIONS.map((e) => e.toUpperCase()), ".PnG"];
+      const definitions = extensions.map((extension, index) => [`f${index}`, `../evidence/file${extension}`]);
+      assert.deepEqual(problemsOf(runText(withExtraSources(definitions).text)), []);
+    });
+
+    test("requires the line anchor of each other file kind, and takes it", () => {
+      const required = ANCHORED_EXTENSIONS.map((extension, index) => [`f${index}`, `../evidence/file${extension}`]);
+      const { text, lines } = withExtraSources(required);
+      assert.deepEqual(
+        problemsOf(runText(text)),
+        required.map(([id], index) => citationProblem(lineNumberOf(text, lines[index]), noAnchor(id))),
+      );
+      const anchored = required.map(([id, destination]) => [id, `${destination}#L1`]);
+      assert.deepEqual(problemsOf(runText(withExtraSources(anchored).text)), []);
+    });
+
+    test("reports a space in a path", () => {
+      const { line, result } = runSource("../evidence/my notes.md#L1");
+      assert.deepEqual(problemsOf(result), [citationProblem(line, spaceInPath("notes"))]);
+    });
+
+    test("reports a parenthesis in a path once, whether it opens or closes", () => {
+      for (const path of ["notes(1).md", "notes(1.md", "notes1).md"]) {
+        const { line, result } = runSource(`../evidence/${path}#L1`);
+        assert.deepEqual(problemsOf(result), [citationProblem(line, parenthesisInPath("notes"))], path);
+      }
+    });
+
+    test("reports a percent sign that starts no allowed code", () => {
+      for (const path of ["100%.md", "a%2.md", "a%2f.md", "a%zz.md", "a%%20.md", "a%20%.md", "a%2F.md"]) {
+        const { line, result } = runSource(`../evidence/${path}#L1`);
+        assert.deepEqual(problemsOf(result), [citationProblem(line, percentInPath("notes"))], path);
+      }
+    });
+
+    test("reports an empty path", () => {
+      const { line, result } = runSource("#L1");
+      assert.deepEqual(problemsOf(result), [citationProblem(line, noPath("notes"))]);
+    });
+
+    test("reports each fault of one definition at its line, the path before the anchor", () => {
+      const { line, result } = runSource("../evidence/my notes(1).md#L3-L1");
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, spaceInPath("notes")),
+        citationProblem(line, parenthesisInPath("notes")),
+        citationProblem(line, reversedAnchor("notes", "L3-L1")),
+      ]);
     });
   });
 });

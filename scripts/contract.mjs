@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename, extname, resolve } from "node:path";
 import { scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
 import { parseTemplate } from "./lib/template.mjs";
 
@@ -12,16 +12,47 @@ const CITE_FORMS = ["kinds", "files"];
 const FRONTMATTER_FENCE = "---";
 const PLACEHOLDER_MARKER = /\{\{|\}\}|<!--/g;
 const OPEN_CONFLICTS_HEADING = "## Open conflicts";
-const NO_CONFLICTS = "None found.";
+const SOURCES_HEADING = "## Sources";
+const NONE_FOUND = "None found.";
 const ID_MENTION = /(?<![A-Za-z0-9])([A-Z]{2,4})-(\d{3})(?![A-Za-z0-9])/g;
 const TABLE_ROW = /^ {0,3}\|/;
 const TABLE_ROW_ID = /^ {0,3}\|[ \t]*([A-Z]{2,4})-(\d{3})[ \t]*(?:\||$)/;
 const HEADING_ID = /^ {0,3}###[ \t]+([A-Z]{2,4})-(\d{3}):/;
 const DELIMITER_ROW = /^ {0,3}\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
-const CITATION_USE = /\[[^[\]]+\]\[[^[\]]+\]/g;
+const CITATION_USE = /\[[^[\]]+\]\[([^[\]]+)\]/g;
 const NOT_ESTABLISHED = "Not established";
 const ITEM_END_HEADING = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const MINIMUM_CONFLICT_CITATIONS = 2;
+const SOURCE_DEFINITION = /^ {0,3}\[([^[\]]+)\]:[ \t]*(\S.*?)[ \t]*$/;
+const LINE_ANCHOR = /^L(\d+)(?:-L(\d+))?$/;
+const UNENCODED_PERCENT = /%(?!20|28|29|23|25)/;
+const LINE_ANCHOR_FORM = "#L<n> or #L<n>-L<m>";
+const DEFINITION_FORM = "[id]: <path>#L<n>";
+const EXTENSIONS_WITHOUT_ANCHOR = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".bmp",
+  ".tif",
+  ".tiff",
+  ".webp",
+  ".svg",
+  ".emf",
+  ".wmf",
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".ppt",
+  ".pptx",
+  ".xls",
+  ".xlsx",
+  ".odt",
+  ".odp",
+  ".ods",
+  ".vsd",
+  ".vsdx",
+]);
 
 function isMapping(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -300,6 +331,14 @@ function bodyRows(section) {
   });
 }
 
+function contentLines(section) {
+  return section.filter((line) => line.text.trim() !== "");
+}
+
+function saysOnlyNoneFound(content) {
+  return content.length === 1 && content[0].text.trim() === NONE_FOUND;
+}
+
 function checkConflictSection(heading, section, conflictPrefix) {
   const rows = bodyRows(section);
   if (rows.length > 0) {
@@ -310,17 +349,15 @@ function checkConflictSection(heading, section, conflictPrefix) {
         return idProblem(row.number, message);
       });
   }
-  const content = section.filter((line) => line.text.trim() !== "");
-  if (content.length === 0 || (content.length === 1 && content[0].text.trim() === NO_CONFLICTS)) return [];
-  const message = `${JSON.stringify(heading.text)} has no row: write only ${NO_CONFLICTS} when the document has no open conflict`;
+  const content = contentLines(section);
+  if (content.length === 0 || saysOnlyNoneFound(content)) return [];
+  const message = `${JSON.stringify(heading.text)} has no row: write only ${NONE_FOUND} when the document has no open conflict`;
   return [idProblem(heading.line, message)];
 }
 
-function openConflictSections(lines, headings) {
+function sectionsNamed(lines, headings, text) {
   return headings.flatMap((heading, index) =>
-    heading.text === OPEN_CONFLICTS_HEADING
-      ? [{ heading, body: sectionBody(lines, headings, index) }]
-      : [],
+    heading.text === text ? [{ heading, body: sectionBody(lines, headings, index) }] : [],
   );
 }
 
@@ -332,7 +369,7 @@ function checkIds(lines, headings, template, prefixes, definitions) {
   return [
     ...checkDefinitions(definitions, sectionOfEachLine(lines, headings), template.ids),
     ...checkReferences(lines, definitions, prefixes),
-    ...checkConflictSections(openConflictSections(lines, headings), template.conflictPrefix),
+    ...checkConflictSections(sectionsNamed(lines, headings, OPEN_CONFLICTS_HEADING), template.conflictPrefix),
   ];
 }
 
@@ -340,8 +377,12 @@ function citationProblem(line, message) {
   return documentProblem("citation", line, message);
 }
 
+function citationUses(line) {
+  return [...line.prose.matchAll(CITATION_USE)].map((use) => ({ id: use[1], line: line.number }));
+}
+
 function citationCount(line) {
-  return line.prose.match(CITATION_USE)?.length ?? 0;
+  return citationUses(line).length;
 }
 
 function citesOrAdmitsAbsence(lines) {
@@ -376,14 +417,103 @@ function checkConflictCitations(conflictRows) {
   });
 }
 
+function sourceDefinitionIn(line) {
+  const match = line.fence === undefined ? SOURCE_DEFINITION.exec(line.text) : null;
+  if (match === null) return undefined;
+  const anchorStart = match[2].indexOf("#");
+  if (anchorStart === -1) return { id: match[1], line: line.number, path: match[2], anchor: undefined };
+  return {
+    id: match[1],
+    line: line.number,
+    path: match[2].slice(0, anchorStart),
+    anchor: match[2].slice(anchorStart + 1),
+  };
+}
+
+function checkSourceLines(sources) {
+  return sources.flatMap(({ body }) => {
+    const content = contentLines(body);
+    if (saysOnlyNoneFound(content)) return [];
+    return content
+      .filter((line) => sourceDefinitionIn(line) === undefined)
+      .map((line) => {
+        const message = `this line of ${JSON.stringify(SOURCES_HEADING)} is no definition: write ${DEFINITION_FORM}, or only ${NONE_FOUND}`;
+        return citationProblem(line.number, message);
+      });
+  });
+}
+
+function pathMessages({ id, path }) {
+  const messages = [];
+  if (path === "") messages.push(`[${id}] has no path: write ${DEFINITION_FORM}`);
+  if (/\s/.test(path)) messages.push(`[${id}] has a space in its path: write it as %20`);
+  if (/[()]/.test(path)) messages.push(`[${id}] has a parenthesis in its path: write ( as %28 and ) as %29`);
+  if (UNENCODED_PERCENT.test(path)) {
+    messages.push(`[${id}] has a % in its path that starts no %20, %28, %29, %23 or %25: write it as %25`);
+  }
+  return messages;
+}
+
+function anchorMessages({ id, path, anchor }) {
+  const extension = extname(path).toLowerCase();
+  if (EXTENSIONS_WITHOUT_ANCHOR.has(extension)) {
+    return anchor === undefined ? [] : [`[${id}] cites a ${extension} file: leave out the line anchor`];
+  }
+  if (anchor === undefined) return [`[${id}] has no line anchor: write ${LINE_ANCHOR_FORM}`];
+  const range = LINE_ANCHOR.exec(anchor);
+  if (range === null) {
+    return [`[${id}] has the line anchor ${JSON.stringify(`#${anchor}`)}: write ${LINE_ANCHOR_FORM}, and a # in the path as %23`];
+  }
+  if (range[2] !== undefined && BigInt(range[1]) > BigInt(range[2])) {
+    return [`[${id}] has the line anchor #${anchor}: n must not be above m`];
+  }
+  return [];
+}
+
+function checkSourceDefinitions(definitions, usedIds) {
+  const firstLines = new Map();
+  return definitions.flatMap((definition) => {
+    const { id, line } = definition;
+    const messages = [...pathMessages(definition), ...anchorMessages(definition)];
+    if (firstLines.has(id)) {
+      messages.unshift(`[${id}] is defined again: its first definition is on line ${firstLines.get(id)}`);
+    } else {
+      firstLines.set(id, line);
+      if (!usedIds.has(id)) messages.unshift(`[${id}] is defined but no [label][${id}] uses it: use it, or remove the definition`);
+    }
+    return messages.map((message) => citationProblem(line, message));
+  });
+}
+
+function checkSources(lines, headings) {
+  const sources = sectionsNamed(lines, headings, SOURCES_HEADING);
+  const definitions = sources.flatMap(({ body }) => body.flatMap((line) => sourceDefinitionIn(line) ?? []));
+  const definitionLines = new Set(definitions.map(({ line }) => line));
+  const uses = lines.filter(({ number }) => !definitionLines.has(number)).flatMap(citationUses);
+  const definedIds = new Set(definitions.map(({ id }) => id));
+  const usedIds = new Set(uses.map(({ id }) => id));
+  const undefinedUses = uses
+    .filter(({ id }) => !definedIds.has(id))
+    .map(({ id, line }) => {
+      const message = `[${id}] is cited but not defined: define it in ${JSON.stringify(SOURCES_HEADING)}, or correct the citation`;
+      return citationProblem(line, message);
+    });
+  return [
+    ...checkSourceLines(sources),
+    ...checkSourceDefinitions(definitions, usedIds),
+    ...undefinedUses,
+  ];
+}
+
 function checkCitations(lines, headings, definitions) {
-  const conflictRows = openConflictSections(lines, headings).flatMap(({ heading, body }) =>
+  const conflictRows = sectionsNamed(lines, headings, OPEN_CONFLICTS_HEADING).flatMap(({ heading, body }) =>
     bodyRows(body).map((row) => ({ heading, row })),
   );
   const conflictRowLines = new Set(conflictRows.map(({ row }) => row.number));
   return [
     ...checkItemCitations(lines, definitions, conflictRowLines),
     ...checkConflictCitations(conflictRows),
+    ...checkSources(lines, headings),
   ];
 }
 
