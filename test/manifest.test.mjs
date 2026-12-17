@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse, stringify } from "yaml";
+import { selectFiles } from "../scripts/lib/select.mjs";
 
 const manifestScript = fileURLToPath(new URL("../scripts/manifest.mjs", import.meta.url));
 const workspaces = [];
@@ -2149,5 +2150,47 @@ describe("manifest evidence entries that could select outputs", () => {
   test("gives no overlap error when outputs is not a mapping", () => {
     const output = manifestOutput({ "docs/a.md": "x" }, { outputs: "reveng/" });
     assert.deepEqual(output.errors, [{ field: "outputs", message: "must be a mapping" }]);
+  });
+});
+
+describe("selectFiles", () => {
+  function selected(files, entry) {
+    const workspace = buildWorkspace(files);
+    return selectFiles(workspace, entry)
+      .map((file) => relative(workspace, file))
+      .sort();
+  }
+
+  test("selects every file below a named directory, however deep", () => {
+    const files = { "docs/a.md": "x", "docs/x/y/b.md": "x", "other/c.md": "x" };
+    assert.deepEqual(selected(files, "docs/"), ["docs/a.md", "docs/x/y/b.md"]);
+  });
+
+  test("selects every file below the directory that a dir/** glob names", () => {
+    const files = { "dir/a.md": "x", "dir/x/y/b.png": "x", "other/c.md": "x" };
+    assert.deepEqual(selected(files, "dir/**"), ["dir/a.md", "dir/x/y/b.png"]);
+  });
+
+  test("selects only the workspace root files that a *.html glob matches", () => {
+    const files = { "a.html": "x", "b.txt": "x", "docs/c.html": "x" };
+    assert.deepEqual(selected(files, "*.html"), ["a.html"]);
+  });
+
+  test("skips a dot directory and a dot file below a named directory", () => {
+    const files = { "docs/a.md": "x", "docs/.hidden/b.md": "x", "docs/.env": "x" };
+    assert.deepEqual(selected(files, "docs/"), ["docs/a.md"]);
+  });
+
+  test("skips a dot directory below the directory that a dir/** glob names", () => {
+    const files = { "dir/a.md": "x", "dir/.hidden/b.md": "x" };
+    assert.deepEqual(selected(files, "dir/**"), ["dir/a.md"]);
+  });
+
+  test("selects nothing for an empty entry", () => {
+    assert.deepEqual(selected({ "a.md": "x" }, ""), []);
+  });
+
+  test("selects nothing for a path that does not exist", () => {
+    assert.deepEqual(selected({ "a.md": "x" }, "docs/"), []);
   });
 });
