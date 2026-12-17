@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
-import { basename, extname, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
 import { scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
+import { runManifestValidator } from "./lib/manifest-validator.mjs";
+import { selectFiles } from "./lib/select.mjs";
 import { parseTemplate } from "./lib/template.mjs";
 
 const MAXIMUM_LISTED_PROBLEMS = 100;
@@ -9,6 +13,9 @@ const MAXIMUM_OUTPUT_BYTES = 61_440;
 const REQUIRED_STRING_FIELDS = ["workspace", "document", "template"];
 const OPTIONAL_STRING_FIELDS = ["manifest", "promote", "package"];
 const CITE_FORMS = ["kinds", "files"];
+const DEFAULT_MANIFEST = "reveng.yaml";
+const SCRIPTS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
+const NEWLINE_BYTE = 0x0a;
 const FRONTMATTER_FENCE = "---";
 const PLACEHOLDER_MARKER = /\{\{|\}\}|<!--/g;
 const OPEN_CONFLICTS_HEADING = "## Open conflicts";
@@ -25,7 +32,9 @@ const ITEM_END_HEADING = /^ {0,3}#{1,3}(?:[ \t]|$)/;
 const MINIMUM_CONFLICT_CITATIONS = 2;
 const SOURCE_DEFINITION = /^ {0,3}\[([^[\]]+)\]:[ \t]*(\S.*?)[ \t]*$/;
 const LINE_ANCHOR = /^L(\d+)(?:-L(\d+))?$/;
-const UNENCODED_PERCENT = /%(?!20|28|29|23|25)/;
+const PATH_ESCAPE_CODES = "20|28|29|23|25";
+const UNENCODED_PERCENT = new RegExp(`%(?!${PATH_ESCAPE_CODES})`);
+const PATH_ESCAPE = new RegExp(`%(${PATH_ESCAPE_CODES})`, "g");
 const LINE_ANCHOR_FORM = "#L<n> or #L<n>-L<m>";
 const DEFINITION_FORM = "[id]: <path>#L<n>";
 const EXTENSIONS_WITHOUT_ANCHOR = new Set([
@@ -121,6 +130,53 @@ function readTemplate(request) {
   return { template, messages: problems.map((problem) => `template: ${problem}`) };
 }
 
+function evidenceOfKinds(request, manifestPath) {
+  const validation = runManifestValidator(SCRIPTS_DIRECTORY, {
+    workspace: request.workspace,
+    manifest: manifestPath,
+  });
+  if (validation.failure !== undefined) return { messages: [`manifest: ${validation.failure}`] };
+  const { errors } = validation.report;
+  if (errors.length > 0) {
+    return { messages: errors.map(({ field, message }) => `manifest: ${field}: ${message}`) };
+  }
+  const read = readText(join(request.workspace, manifestPath), "manifest");
+  if (read.text === undefined) return read;
+  const { evidence } = parseYaml(read.text);
+  const unknownKinds = request.cite.kinds.filter((kind) => !Object.hasOwn(evidence, kind));
+  if (unknownKinds.length > 0) {
+    return {
+      messages: unknownKinds.map(
+        (kind) => `cite.kinds: unknown kind ${JSON.stringify(kind)}: evidence of ${manifestPath} does not define it`,
+      ),
+    };
+  }
+  const files = request.cite.kinds.flatMap((kind) => {
+    const { paths = [], prepared = [] } = evidence[kind];
+    const entries = prepared.length > 0 ? prepared : paths;
+    return entries.flatMap((entry) => selectFiles(request.workspace, entry));
+  });
+  return { messages: [], files: new Set(files) };
+}
+
+function readEvidence(request) {
+  const { cite, workspace, manifest = DEFAULT_MANIFEST } = request;
+  if (checkCite(cite).length > 0 || !isNonEmptyString(workspace)) return { messages: [] };
+  if (cite.files !== undefined) {
+    return { messages: [], files: new Set(cite.files.map((file) => resolve(workspace, file))) };
+  }
+  if (!isNonEmptyString(manifest)) return { messages: [] };
+  return evidenceOfKinds(request, manifest);
+}
+
+function citationTargets({ workspace, document, promote }, allowedFiles) {
+  return {
+    workspace,
+    baseDirectory: dirname(resolve(workspace, promote ?? document)),
+    allowedFiles,
+  };
+}
+
 function checkRequest(input) {
   let request;
   try {
@@ -133,11 +189,18 @@ function checkRequest(input) {
   }
   const document = readDocument(request);
   const template = readTemplate(request);
-  const messages = [...checkFields(request), ...document.messages, ...template.messages];
+  const evidence = readEvidence(request);
+  const messages = [
+    ...checkFields(request),
+    ...document.messages,
+    ...template.messages,
+    ...evidence.messages,
+  ];
   return {
     problems: messages.map(requestProblem),
     documentText: document.text,
     template: template.template,
+    targets: messages.length === 0 ? citationTargets(request, evidence.files) : undefined,
   };
 }
 
@@ -470,11 +533,61 @@ function anchorMessages({ id, path, anchor }) {
   return [];
 }
 
-function checkSourceDefinitions(definitions, usedIds) {
+function decodePath(path) {
+  return path.replace(PATH_ESCAPE, (_, code) => String.fromCharCode(Number.parseInt(code, 16)));
+}
+
+function lineCountOf(file) {
+  try {
+    if (!statSync(file).isFile()) return undefined;
+    const bytes = readFileSync(file);
+    let count = 0;
+    for (let at = bytes.indexOf(NEWLINE_BYTE); at !== -1; at = bytes.indexOf(NEWLINE_BYTE, at + 1)) {
+      count += 1;
+    }
+    const endsInsideLine = bytes.length > 0 && bytes[bytes.length - 1] !== NEWLINE_BYTE;
+    return endsInsideLine ? count + 1 : count;
+  } catch {
+    return undefined;
+  }
+}
+
+function lastCitedLine(path, anchor) {
+  if (anchor === undefined || EXTENSIONS_WITHOUT_ANCHOR.has(extname(path).toLowerCase())) return undefined;
+  const range = LINE_ANCHOR.exec(anchor);
+  if (range === null) return undefined;
+  const first = BigInt(range[1]);
+  const last = BigInt(range[2] ?? range[1]);
+  return first > last ? undefined : last;
+}
+
+function targetMessages({ id, path, anchor }, { workspace, baseDirectory, allowedFiles }) {
+  if (path === "") return [];
+  const file = resolve(baseDirectory, decodePath(path));
+  const shown = relative(workspace, file);
+  const lineCount = lineCountOf(file);
+  if (lineCount === undefined) return [`[${id}] cites ${shown}, which is not a readable file`];
+  const messages = [];
+  const cited = lastCitedLine(path, anchor);
+  if (cited !== undefined && cited > BigInt(lineCount)) {
+    const lines = `${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
+    messages.push(`[${id}] cites line ${cited} of ${shown}, which has ${lines}`);
+  }
+  if (!allowedFiles.has(file)) {
+    messages.push(`[${id}] cites ${shown}, which this request does not allow as evidence`);
+  }
+  return messages;
+}
+
+function checkSourceDefinitions(definitions, usedIds, targets) {
   const firstLines = new Map();
   return definitions.flatMap((definition) => {
     const { id, line } = definition;
-    const messages = [...pathMessages(definition), ...anchorMessages(definition)];
+    const messages = [
+      ...pathMessages(definition),
+      ...anchorMessages(definition),
+      ...targetMessages(definition, targets),
+    ];
     if (firstLines.has(id)) {
       messages.unshift(`[${id}] is defined again: its first definition is on line ${firstLines.get(id)}`);
     } else {
@@ -485,7 +598,7 @@ function checkSourceDefinitions(definitions, usedIds) {
   });
 }
 
-function checkSources(lines, headings) {
+function checkSources(lines, headings, targets) {
   const sources = sectionsNamed(lines, headings, SOURCES_HEADING);
   const definitions = sources.flatMap(({ body }) => body.flatMap((line) => sourceDefinitionIn(line) ?? []));
   const definitionLines = new Set(definitions.map(({ line }) => line));
@@ -500,12 +613,12 @@ function checkSources(lines, headings) {
     });
   return [
     ...checkSourceLines(sources),
-    ...checkSourceDefinitions(definitions, usedIds),
+    ...checkSourceDefinitions(definitions, usedIds, targets),
     ...undefinedUses,
   ];
 }
 
-function checkCitations(lines, headings, definitions) {
+function checkCitations(lines, headings, definitions, targets) {
   const conflictRows = sectionsNamed(lines, headings, OPEN_CONFLICTS_HEADING).flatMap(({ heading, body }) =>
     bodyRows(body).map((row) => ({ heading, row })),
   );
@@ -513,11 +626,11 @@ function checkCitations(lines, headings, definitions) {
   return [
     ...checkItemCitations(lines, definitions, conflictRowLines),
     ...checkConflictCitations(conflictRows),
-    ...checkSources(lines, headings),
+    ...checkSources(lines, headings, targets),
   ];
 }
 
-function checkDocument(documentText, template) {
+function checkDocument(documentText, template, targets) {
   const lines = scanLines(splitLines(documentText));
   const headings = secondLevelHeadings(lines);
   const prefixes = new Set(Object.keys(template.ids));
@@ -528,7 +641,7 @@ function checkDocument(documentText, template) {
     ...checkEmptySections(lines, headings),
     ...checkPlaceholders(lines),
     ...checkIds(lines, headings, template, prefixes, definitions),
-    ...checkCitations(lines, headings, definitions),
+    ...checkCitations(lines, headings, definitions, targets),
   ];
 }
 
@@ -561,5 +674,7 @@ function renderResult(orderedProblems, promoted) {
 
 const request = checkRequest(readFileSync(0, "utf8"));
 const problems =
-  request.problems.length > 0 ? request.problems : checkDocument(request.documentText, request.template);
+  request.problems.length > 0
+    ? request.problems
+    : checkDocument(request.documentText, request.template, request.targets);
 process.stdout.write(renderResult(orderProblems(problems), null));

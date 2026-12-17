@@ -1,14 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stringify } from "yaml";
 import { parseTemplate } from "../scripts/lib/template.mjs";
 
-const contractScript = fileURLToPath(new URL("../scripts/contract.mjs", import.meta.url));
+const scriptsDirectory = fileURLToPath(new URL("../scripts", import.meta.url));
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+const contractScript = join(scriptsDirectory, "contract.mjs");
 const SAMPLE_FILE = "sample-analysis.md";
 const sample = readFileSync(
   fileURLToPath(new URL(`contract/${SAMPLE_FILE}`, import.meta.url)),
@@ -24,6 +35,51 @@ const workspace = mkdtempSync(join(tmpdir(), "reveng-contract-"));
 mkdirSync(join(workspace, "out"));
 writeFileSync(join(workspace, "out/document.md"), validDocument);
 
+const EVIDENCE_LINES = 120;
+const NOTES_FILE = "evidence/notes.md";
+const SCREEN_FILE = "evidence/screen.png";
+const VALID_DOCUMENT_FILES = [NOTES_FILE, SCREEN_FILE];
+
+function numberedLines(count) {
+  return Array.from({ length: count }, (_, index) => `line ${index + 1}\n`).join("");
+}
+
+function writeFileIn(root, path, content = numberedLines(EVIDENCE_LINES)) {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), content);
+}
+
+writeFileIn(workspace, NOTES_FILE);
+writeFileIn(workspace, SCREEN_FILE, "not really a picture");
+
+function buildWorkspace(files) {
+  const root = mkdtempSync(join(workspace, "workspace-"));
+  for (const [path, content] of Object.entries(files)) writeFileIn(root, path, content);
+  return root;
+}
+
+const OUTPUTS = { analyses: "reveng/analyses/", prd: "reveng/PRD.md", features: "reveng/features/" };
+const NO_LENSES = { domain: [], interaction: [], application: [], database: [] };
+const KINDS_MANIFEST = {
+  version: 1,
+  evidence: {
+    screenshots: { paths: ["evidence/raw/"], prepared: ["evidence/prepared/"] },
+    transcripts: { paths: ["evidence/interviews/"] },
+    documentation: { paths: ["docs/"] },
+  },
+  lenses: { ...NO_LENSES, interaction: ["screenshots", "transcripts"], domain: ["documentation"] },
+  outputs: OUTPUTS,
+};
+const KINDS_FILES = {
+  "reveng.yaml": stringify(KINDS_MANIFEST),
+  "evidence/raw/home.html": numberedLines(5),
+  "evidence/prepared/home.md": numberedLines(5),
+  "evidence/interviews/one.txt": numberedLines(5),
+  "docs/guide.md": numberedLines(5),
+  "out/document.md": validDocument,
+};
+const kindsWorkspace = buildWorkspace(KINDS_FILES);
+
 after(() => {
   rmSync(workspace, { recursive: true, force: true });
 });
@@ -37,8 +93,8 @@ function writeTemplate(text, fileName = SAMPLE_FILE) {
 
 const samplePath = writeTemplate(sample);
 
-function runRaw(input) {
-  const result = spawnSync(process.execPath, [contractScript], {
+function runRaw(input, script = contractScript) {
+  const result = spawnSync(process.execPath, [script], {
     input,
     encoding: "utf8",
     timeout: 20_000,
@@ -46,15 +102,15 @@ function runRaw(input) {
   return { status: result.status, stdout: result.stdout, output: JSON.parse(result.stdout) };
 }
 
-function run(changes = {}) {
+function run(changes = {}, script = contractScript) {
   const request = {
     workspace,
     document: "out/document.md",
     template: samplePath,
-    cite: { files: [] },
+    cite: { files: VALID_DOCUMENT_FILES },
     ...changes,
   };
-  return runRaw(JSON.stringify(request));
+  return runRaw(JSON.stringify(request), script);
 }
 
 function requestMessages(result) {
@@ -99,11 +155,17 @@ describe("contract script with a well-formed request", () => {
   });
 
   test("accepts cite kinds, a manifest, and promote with package", () => {
+    const root = buildWorkspace({
+      ...KINDS_FILES,
+      "other.yaml": KINDS_FILES["reveng.yaml"],
+      "out/document.md": validDocumentCiting("../evidence/prepared/home.md#L1-L3", "../docs/guide.md#L1"),
+    });
     const result = run({
-      cite: { kinds: ["screenshots"] },
+      workspace: root,
+      cite: { kinds: ["screenshots", "documentation"] },
       manifest: "other.yaml",
       promote: "out/final.md",
-      package: workspace,
+      package: root,
     });
     assert.deepEqual(result.output.problems, []);
   });
@@ -181,11 +243,20 @@ describe("contract script cite forms", () => {
       });
     }
 
-    test(`accepts cite ${form} of an empty list and of a list of strings`, () => {
-      assert.deepEqual(run({ cite: { [form]: [] } }).output.problems, []);
-      assert.deepEqual(run({ cite: { [form]: ["a", "b"] } }).output.problems, []);
-    });
   }
+
+  test("accepts cite files of an empty list and of a list of strings", () => {
+    for (const files of [[], ["a", "b"]]) {
+      assert.deepEqual(problemsOfCheck(run({ cite: { files } }), "request"), []);
+    }
+  });
+
+  test("accepts cite kinds of an empty list and of a list of kinds", () => {
+    for (const kinds of [[], ["screenshots", "transcripts"]]) {
+      const result = run({ workspace: kindsWorkspace, cite: { kinds } });
+      assert.deepEqual(problemsOfCheck(result, "request"), []);
+    }
+  });
 });
 
 describe("contract script promote and package", () => {
@@ -476,11 +547,33 @@ describe("contract script output limit boundary", () => {
 
 let attemptCount = 0;
 
-function runText(text, changes = {}) {
+const PATH_CODES = { "%20": " ", "%28": "(", "%29": ")", "%23": "#", "%25": "%" };
+const SOURCE_DEFINITION_LINE = /^ {0,3}\[[^[\]]+\]:[ \t]*([^#\s][^#\n]*?)[ \t]*(?:#|$)/gm;
+
+function citedFilesOf(text) {
+  return [...text.matchAll(SOURCE_DEFINITION_LINE)].map((match) => {
+    const decoded = match[1].replace(/%(?:20|28|29|23|25)/g, (code) => PATH_CODES[code]);
+    return relative(workspace, resolve(workspace, "out", decoded));
+  });
+}
+
+function provideCitedFiles(text) {
+  const files = citedFilesOf(text);
+  for (const file of files) {
+    if (!existsSync(join(workspace, file))) writeFileIn(workspace, file);
+  }
+  return files;
+}
+
+function runIn(root, text, changes = {}) {
   attemptCount += 1;
   const document = `out/attempt-${attemptCount}.md`;
-  writeFileSync(join(workspace, document), text);
-  return run({ document, ...changes });
+  writeFileIn(root, document, text);
+  return run({ workspace: root, document, ...changes });
+}
+
+function runText(text, changes = {}) {
+  return runIn(workspace, text, { cite: { files: provideCitedFiles(text) }, ...changes });
 }
 
 function problemsOf(result) {
@@ -489,6 +582,10 @@ function problemsOf(result) {
 
 function problemsOfCheck(result, check) {
   return problemsOf(result).filter((problem) => problem.check === check);
+}
+
+function citationProblem(line, message) {
+  return { line, check: "citation", message };
 }
 
 function checksAndLines(result) {
@@ -517,6 +614,13 @@ function withLine(number, replacement, text = validDocument) {
 function changeValid(from, to) {
   assert.ok(validDocument.includes(from), `the valid document holds ${from}`);
   return validDocument.replace(from, to);
+}
+
+function validDocumentCiting(notes, screen) {
+  return changeValid("[notes]: ../evidence/notes.md#L1-L3", `[notes]: ${notes}`).replace(
+    "[screen]: ../evidence/screen.png",
+    `[screen]: ${screen}`,
+  );
 }
 
 function reordered(headings) {
@@ -1370,10 +1474,6 @@ describe("contract script item citation check", () => {
   const CONFLICT_ROW = validDocument.split("\n").find((line) => line.startsWith("| SCN-001 |"));
   const TWO_CITATIONS = "| SCN-001 | One clerk ([notes][notes]). | Two buttons ([screen][screen]). |";
 
-  function citationProblem(line, message) {
-    return { line, check: "citation", message };
-  }
-
   const noCitation = (id) =>
     `${id} has no citation: cite it with [label][id], or write Not established`;
   const conflictCitations = (count) =>
@@ -1693,10 +1793,6 @@ describe("contract script sources check", () => {
   const USE_LINES = validDocument.split("\n").flatMap((line, index) =>
     (line.match(/\]\[(?:notes|screen)\]/g) ?? []).map(() => index + 1),
   );
-
-  function citationProblem(line, message) {
-    return { line, check: "citation", message };
-  }
 
   const NOT_A_DEFINITION =
     'this line of "## Sources" is no definition: write [id]: <path>#L<n>, or only None found.';
@@ -2059,6 +2155,497 @@ describe("contract script sources check", () => {
         citationProblem(line, spaceInPath("notes")),
         citationProblem(line, parenthesisInPath("notes")),
         citationProblem(line, reversedAnchor("notes", "L3-L1")),
+      ]);
+    });
+  });
+});
+
+describe("contract script citation targets", () => {
+  const unreadable = (id, file) => `[${id}] cites ${file}, which is not a readable file`;
+  const beyond = (id, line, file, lines) => `[${id}] cites line ${line} of ${file}, which has ${lines}`;
+  const refused = (id, file) => `[${id}] cites ${file}, which this request does not allow as evidence`;
+  const allowing = (...files) => ({ files: [SCREEN_FILE, ...files] });
+
+  function runNotes(destination, changes = {}) {
+    const text = validDocumentCiting(destination, "../evidence/screen.png");
+    return {
+      line: lineNumberOf(text, `[notes]: ${destination}`),
+      result: runIn(workspace, text, changes),
+    };
+  }
+
+  describe("existence", () => {
+    test("accepts the valid document, whose citations name allowed files within their lines", () => {
+      assert.deepEqual(problemsOf(run()), []);
+    });
+
+    test("reports a file that does not exist, at the line of its definition", () => {
+      const { line, result } = runNotes("../evidence/missing.md#L1");
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, unreadable("notes", "evidence/missing.md")),
+      ]);
+    });
+
+    test("reports a missing file of a kind that takes no line anchor", () => {
+      const text = validDocumentCiting("../evidence/notes.md#L1-L3", "../evidence/missing.png");
+      const line = lineNumberOf(text, "[screen]: ../evidence/missing.png");
+      assert.deepEqual(problemsOf(runIn(workspace, text)), [
+        citationProblem(line, unreadable("screen", "evidence/missing.png")),
+      ]);
+    });
+
+    test("reports a directory as no readable file", () => {
+      const { line, result } = runNotes("../evidence#L1");
+      assert.deepEqual(problemsOf(result), [citationProblem(line, unreadable("notes", "evidence"))]);
+    });
+
+    test("reports a device file as no readable file, and never reads it", () => {
+      const toRoot = "../".repeat(40);
+      const { line, result } = runNotes(`${toRoot}dev/zero#L1`);
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, unreadable("notes", relative(workspace, "/dev/zero"))),
+      ]);
+    });
+
+    test("names the file as the workspace-relative path that the citation resolves to", () => {
+      const { line, result } = runNotes("../evidence/./sub/../missing.md#L1");
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, unreadable("notes", "evidence/missing.md")),
+      ]);
+    });
+
+    test("reports each definition of a missing file, including a repeated one", () => {
+      const repeat = "[notes]: ../evidence/missing.md#L1";
+      const text = validDocumentCiting("../evidence/missing.md#L1", "../evidence/screen.png").replace(
+        "[screen]: ../evidence/screen.png",
+        `[screen]: ../evidence/screen.png\n${repeat}`,
+      );
+      const [first, second] = lineNumbersOf(text, repeat);
+      assert.deepEqual(
+        problemsOf(runIn(workspace, text)).map((problem) => [problem.line, problem.message]),
+        [
+          [first, unreadable("notes", "evidence/missing.md")],
+          [second, "[notes] is defined again: its first definition is on line " + first],
+          [second, unreadable("notes", "evidence/missing.md")],
+        ],
+      );
+    });
+  });
+
+  describe("line count", () => {
+    const COUNTED = [
+      ["three.md", "a\nb\nc\n", 3, "3 lines"],
+      ["no-final-newline.md", "a\nb\nc", 3, "3 lines"],
+      ["crlf.md", "a\r\nb\r\n", 2, "2 lines"],
+      ["blank-lines.md", "\n\n\n", 3, "3 lines"],
+      ["one-line.md", "only\n", 1, "1 line"],
+      ["empty.md", "", 0, "0 lines"],
+    ];
+    for (const [name, content] of COUNTED) writeFileIn(workspace, `evidence/${name}`, content);
+
+    for (const [name, , count, words] of COUNTED) {
+      const file = `evidence/${name}`;
+
+      test(`accepts the lines of ${name} up to its last, and no more`, () => {
+        for (const anchor of count > 0 ? [`L1`, `L${count}`, `L1-L${count}`, `L${count}-L${count}`] : []) {
+          const { result } = runNotes(`../${file}#${anchor}`, { cite: allowing(file) });
+          assert.deepEqual(problemsOf(result), [], anchor);
+        }
+        for (const anchor of [`L${count + 1}`, `L1-L${count + 1}`, `L${count + 1}-L${count + 1}`]) {
+          const { line, result } = runNotes(`../${file}#${anchor}`, { cite: allowing(file) });
+          assert.deepEqual(
+            problemsOf(result),
+            [citationProblem(line, beyond("notes", count + 1, file, words))],
+            anchor,
+          );
+        }
+      });
+    }
+
+    test("names the line beyond the file exactly, however large the number", () => {
+      const huge = "123456789012345678901234567890";
+      const { line, result } = runNotes(`../evidence/three.md#L1-L${huge}`, {
+        cite: allowing("evidence/three.md"),
+      });
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, beyond("notes", huge, "evidence/three.md", "3 lines")),
+      ]);
+    });
+
+    test("names the last line of a range that ends beyond the file, not its first", () => {
+      const { line, result } = runNotes("../evidence/three.md#L2-L9", { cite: allowing("evidence/three.md") });
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, beyond("notes", 9, "evidence/three.md", "3 lines")),
+      ]);
+    });
+
+    test("leaves a reversed range to its own problem, whatever the file holds", () => {
+      const { line, result } = runNotes("../evidence/three.md#L5-L2", { cite: allowing("evidence/three.md") });
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, "[notes] has the line anchor #L5-L2: n must not be above m"),
+      ]);
+    });
+
+    test("checks no line of a file kind that takes no line anchor", () => {
+      const text = validDocumentCiting("../evidence/notes.md#L1-L3", "../evidence/screen.png#L99");
+      const line = lineNumberOf(text, "[screen]: ../evidence/screen.png#L99");
+      assert.deepEqual(problemsOf(runIn(workspace, text)), [
+        citationProblem(line, "[screen] cites a .png file: leave out the line anchor"),
+      ]);
+    });
+
+    test("checks no line of a file kind that takes no anchor, whatever the case of its extension", () => {
+      writeFileIn(workspace, "evidence/upper.PNG", "one line");
+      const text = validDocumentCiting("../evidence/notes.md#L1-L3", "../evidence/upper.PNG#L99");
+      const line = lineNumberOf(text, "[screen]: ../evidence/upper.PNG#L99");
+      const cite = { files: [NOTES_FILE, "evidence/upper.PNG"] };
+      assert.deepEqual(problemsOf(runIn(workspace, text, { cite })), [
+        citationProblem(line, "[screen] cites a .png file: leave out the line anchor"),
+      ]);
+    });
+
+    test("checks the file of a malformed anchor, and no line", () => {
+      const malformed =
+        '[notes] has the line anchor "#L1-3": write #L<n> or #L<n>-L<m>, and a # in the path as %23';
+      const { line, result } = runNotes("../evidence/missing.md#L1-3");
+      assert.deepEqual(
+        problemsOf(result).map((problem) => [problem.line, problem.message]),
+        [
+          [line, malformed],
+          [line, unreadable("notes", "evidence/missing.md")],
+        ],
+      );
+      const existing = runNotes("../evidence/three.md#L1-3", { cite: allowing("evidence/three.md") });
+      assert.deepEqual(problemsOf(existing.result), [citationProblem(existing.line, malformed)]);
+    });
+
+    test("resolves a path whose format is wrong, and reports both faults", () => {
+      const { line, result } = runNotes("../evidence/absent file.md#L1");
+      assert.deepEqual(
+        problemsOf(result).map((problem) => [problem.line, problem.message]),
+        [
+          [line, "[notes] has a space in its path: write it as %20"],
+          [line, unreadable("notes", "evidence/absent file.md")],
+        ],
+      );
+      const encoded = runNotes("../evidence/absent%20file.md#L1");
+      assert.deepEqual(problemsOf(encoded.result).map((problem) => problem.message), [
+        unreadable("notes", "evidence/absent file.md"),
+      ]);
+    });
+  });
+
+  describe("allowed files", () => {
+    test("refuses a file that exists and that the request does not allow", () => {
+      const { line, result } = runNotes("../evidence/notes.md#L1-L3", { cite: allowing() });
+      assert.deepEqual(problemsOf(result), [citationProblem(line, refused("notes", "evidence/notes.md"))]);
+    });
+
+    test("refuses every file when the request allows none", () => {
+      const result = run({ cite: { files: [] } });
+      assert.deepEqual(
+        problemsOf(result).map((problem) => problem.message),
+        [refused("notes", "evidence/notes.md"), refused("screen", "evidence/screen.png")],
+      );
+    });
+
+    test("reports the line beyond the file before the refusal", () => {
+      const { line, result } = runNotes("../evidence/notes.md#L121", { cite: allowing() });
+      assert.deepEqual(
+        problemsOf(result).map((problem) => [problem.line, problem.message]),
+        [
+          [line, beyond("notes", 121, "evidence/notes.md", "120 lines")],
+          [line, refused("notes", "evidence/notes.md")],
+        ],
+      );
+    });
+
+    test("resolves the listed files against the workspace and normalises them", () => {
+      const normalised = { files: ["out/../evidence/notes.md", "./evidence/screen.png"] };
+      assert.deepEqual(problemsOf(run({ cite: normalised })), []);
+      const relativeToDocument = { files: ["../evidence/notes.md", SCREEN_FILE] };
+      assert.deepEqual(
+        problemsOf(run({ cite: relativeToDocument })).map((problem) => problem.message),
+        [refused("notes", "evidence/notes.md")],
+      );
+    });
+
+    test("allows a listed file that does not exist, and reports the citation of it as unreadable", () => {
+      const { result } = runNotes("../evidence/missing.md#L1", { cite: allowing("evidence/missing.md") });
+      assert.deepEqual(
+        problemsOf(result).map((problem) => problem.message),
+        [unreadable("notes", "evidence/missing.md")],
+      );
+    });
+  });
+
+  describe("the canonical path", () => {
+    const CANONICAL = "reveng/analyses/domain.md";
+    const ATTEMPT = "reveng/analyses/.attempts/domain.1.md";
+    const attempt = validDocumentCiting("../../evidence/notes.md#L1-L3", "../../evidence/screen.png");
+    writeFileIn(workspace, ATTEMPT, attempt);
+
+    test("resolves a citation against the directory of the canonical path", () => {
+      const result = run({ document: ATTEMPT, promote: CANONICAL, package: workspace });
+      assert.deepEqual(problemsOf(result), []);
+    });
+
+    test("resolves a citation against the document's own directory without a canonical path", () => {
+      const result = run({ document: ATTEMPT });
+      assert.deepEqual(
+        problemsOf(result).map((problem) => problem.message),
+        [
+          unreadable("notes", "reveng/evidence/notes.md"),
+          unreadable("screen", "reveng/evidence/screen.png"),
+        ],
+      );
+    });
+  });
+
+  describe("cite kinds", () => {
+    function runKinds(notes, screen, cite, changes = {}) {
+      const text = validDocumentCiting(notes, screen);
+      return { text, result: runIn(kindsWorkspace, text, { cite, ...changes }) };
+    }
+
+    const PREPARED = "../evidence/prepared/home.md#L1";
+    const RAW = "../evidence/raw/home.html#L1";
+    const INTERVIEW = "../evidence/interviews/one.txt#L1";
+    const GUIDE = "../docs/guide.md#L1";
+
+    function onlyProblem({ text, result }, line, message) {
+      assert.deepEqual(problemsOf(result), [citationProblem(lineNumberOf(text, line), message)]);
+    }
+
+    test("allows the prepared files of a kind and refuses its paths", () => {
+      assert.deepEqual(problemsOf(runKinds(PREPARED, PREPARED, { kinds: ["screenshots"] }).result), []);
+      onlyProblem(
+        runKinds(PREPARED, RAW, { kinds: ["screenshots"] }),
+        `[screen]: ${RAW}`,
+        refused("screen", "evidence/raw/home.html"),
+      );
+    });
+
+    test("allows the paths of a kind that has no prepared entries", () => {
+      assert.deepEqual(problemsOf(runKinds(INTERVIEW, INTERVIEW, { kinds: ["transcripts"] }).result), []);
+    });
+
+    test("allows the files of every kind named, and refuses the files of a kind not named", () => {
+      assert.deepEqual(
+        problemsOf(runKinds(PREPARED, GUIDE, { kinds: ["screenshots", "documentation"] }).result),
+        [],
+      );
+      onlyProblem(
+        runKinds(PREPARED, GUIDE, { kinds: ["screenshots"] }),
+        `[screen]: ${GUIDE}`,
+        refused("screen", "docs/guide.md"),
+      );
+    });
+
+    test("allows nothing for an empty list of kinds", () => {
+      const { result } = runKinds(PREPARED, GUIDE, { kinds: [] });
+      assert.deepEqual(
+        problemsOf(result).map((problem) => problem.message),
+        [refused("notes", "evidence/prepared/home.md"), refused("screen", "docs/guide.md")],
+      );
+    });
+
+    test("allows what a glob entry selects, with selectFiles", () => {
+      writeFileIn(
+        kindsWorkspace,
+        "globs.yaml",
+        stringify({
+          ...KINDS_MANIFEST,
+          evidence: { screenshots: { paths: ["evidence/raw/*.html"] } },
+          lenses: { ...NO_LENSES, interaction: ["screenshots"] },
+        }),
+      );
+      const cite = { kinds: ["screenshots"] };
+      assert.deepEqual(problemsOf(runKinds(RAW, RAW, cite, { manifest: "globs.yaml" }).result), []);
+      onlyProblem(
+        runKinds(RAW, PREPARED, cite, { manifest: "globs.yaml" }),
+        `[screen]: ${PREPARED}`,
+        refused("screen", "evidence/prepared/home.md"),
+      );
+    });
+
+    test("reads the manifest that the request names, and reveng.yaml otherwise", () => {
+      writeFileIn(
+        kindsWorkspace,
+        "other.yaml",
+        stringify({
+          ...KINDS_MANIFEST,
+          evidence: { documentation: { paths: ["docs/"] } },
+          lenses: { ...NO_LENSES, domain: ["documentation"] },
+        }),
+      );
+      assert.deepEqual(
+        problemsOf(runKinds(GUIDE, GUIDE, { kinds: ["documentation"] }, { manifest: "other.yaml" }).result),
+        [],
+      );
+      assertOnlyRequestProblems(
+        runKinds(GUIDE, GUIDE, { kinds: ["screenshots"] }, { manifest: "other.yaml" }).result,
+        ['cite.kinds: unknown kind "screenshots": evidence of other.yaml does not define it'],
+      );
+      assert.deepEqual(problemsOf(runKinds(PREPARED, GUIDE, { kinds: ["screenshots", "documentation"] }).result), []);
+    });
+
+    test("allows only the listed files for cite files, whatever the manifest holds", () => {
+      const cite = { files: ["evidence/raw/home.html"] };
+      onlyProblem(
+        runKinds(RAW, PREPARED, cite),
+        `[screen]: ${PREPARED}`,
+        refused("screen", "evidence/prepared/home.md"),
+      );
+    });
+
+    test("reads no manifest for cite files", () => {
+      const { result } = runKinds(RAW, RAW, { files: ["evidence/raw/home.html"] }, { manifest: "missing.yaml" });
+      assert.deepEqual(problemsOf(result), []);
+    });
+  });
+
+  describe("manifest and kind request problems", () => {
+    const KINDS = { kinds: ["screenshots"] };
+    const runKinds = (changes = {}, text = validDocument) =>
+      runIn(kindsWorkspace, text, { cite: KINDS, ...changes });
+
+    for (const [name, content] of [
+      ["wrong-version.yaml", stringify({ ...KINDS_MANIFEST, version: 2 })],
+      ["two-errors.yaml", stringify({ ...KINDS_MANIFEST, version: 2, focus: 5 })],
+      ["broken-yaml.yaml", "evidence: [\n"],
+    ]) {
+      writeFileIn(kindsWorkspace, name, content);
+    }
+
+    test("blocks an invalid manifest with its error", () => {
+      assertOnlyRequestProblems(runKinds({ manifest: "wrong-version.yaml" }), [
+        "manifest: version: must be 1",
+      ]);
+    });
+
+    test("blocks an invalid manifest with each of its errors", () => {
+      assertOnlyRequestProblems(runKinds({ manifest: "two-errors.yaml" }), [
+        "manifest: version: must be 1",
+        "manifest: focus: must be a string",
+      ]);
+    });
+
+    test("blocks a manifest that is not YAML", () => {
+      const result = runKinds({ manifest: "broken-yaml.yaml" });
+      assert.equal(result.output.verdict, "blocked");
+      assert.match(requestMessages(result)[0], /^manifest: broken-yaml\.yaml: invalid YAML/);
+    });
+
+    test("blocks a manifest that does not exist", () => {
+      assertOnlyRequestProblems(runKinds({ manifest: "missing.yaml" }), [
+        "manifest: missing.yaml: the file does not exist",
+      ]);
+      const none = buildWorkspace({ "out/document.md": validDocument });
+      assertOnlyRequestProblems(run({ workspace: none, cite: KINDS }), [
+        "manifest: reveng.yaml: the file does not exist",
+      ]);
+    });
+
+    test("blocks a kind that the evidence of the manifest does not define, once for each kind", () => {
+      assertOnlyRequestProblems(runKinds({ cite: { kinds: ["screenshots", "nope", "nada", "nope"] } }), [
+        'cite.kinds: unknown kind "nope": evidence of reveng.yaml does not define it',
+        'cite.kinds: unknown kind "nada": evidence of reveng.yaml does not define it',
+        'cite.kinds: unknown kind "nope": evidence of reveng.yaml does not define it',
+      ]);
+    });
+
+    test("blocks the name of an inherited property as an unknown kind", () => {
+      for (const kind of ["constructor", "toString", "__proto__"]) {
+        assertOnlyRequestProblems(runKinds({ cite: { kinds: [kind] } }), [
+          `cite.kinds: unknown kind ${JSON.stringify(kind)}: evidence of reveng.yaml does not define it`,
+        ]);
+      }
+    });
+
+    test("reports no unknown kind when the manifest is invalid", () => {
+      assertOnlyRequestProblems(runKinds({ manifest: "wrong-version.yaml", cite: { kinds: ["nope"] } }), [
+        "manifest: version: must be 1",
+      ]);
+    });
+
+    test("skips every document check after a manifest or kind problem", () => {
+      const text = withLine(SUMMARY_LINE, "{{ x }}");
+      assertOnlyRequestProblems(runKinds({ manifest: "missing.yaml" }, text), [
+        "manifest: missing.yaml: the file does not exist",
+      ]);
+      assertOnlyRequestProblems(runKinds({ cite: { kinds: ["nope"] } }, text), [
+        'cite.kinds: unknown kind "nope": evidence of reveng.yaml does not define it',
+      ]);
+    });
+
+    test("reports the document and the manifest problems together", () => {
+      const result = run({ workspace: kindsWorkspace, document: "out/missing.md", cite: KINDS, manifest: "missing.yaml" });
+      assertOnlyRequestProblems(result, [
+        `document: cannot read ${join(kindsWorkspace, "out/missing.md")} (ENOENT)`,
+        "manifest: missing.yaml: the file does not exist",
+      ]);
+    });
+
+    test("validates no manifest when the manifest or the workspace is malformed", () => {
+      assertOnlyRequestProblems(runKinds({ manifest: 5 }), ["manifest: must be a non-empty string"]);
+      assertOnlyRequestProblems(run({ workspace: 5, cite: KINDS }), [
+        "workspace: must be a non-empty string",
+      ]);
+    });
+
+    test("validates no manifest when cite is malformed", () => {
+      assertOnlyRequestProblems(runKinds({ cite: { kinds: "screenshots" } }), [
+        "cite.kinds: must be a list of strings",
+      ]);
+    });
+  });
+
+  describe("validator failures", () => {
+    function scriptWithValidator(source) {
+      const root = mkdtempSync(join(workspace, "scripts-"));
+      cpSync(scriptsDirectory, join(root, "scripts"), { recursive: true });
+      symlinkSync(join(repositoryRoot, "node_modules"), join(root, "node_modules"));
+      writeFileSync(join(root, "scripts/manifest.mjs"), source);
+      return join(root, "scripts/contract.mjs");
+    }
+
+    const runWith = (source, changes = {}) =>
+      run({ workspace: kindsWorkspace, cite: { kinds: ["screenshots"] }, ...changes }, scriptWithValidator(source));
+
+    test("reports what the validator wrote to stderr when it fails", () => {
+      const result = runWith('process.stderr.write("crashed\\n"); process.exit(1);\n');
+      assertOnlyRequestProblems(result, ["manifest: crashed"]);
+    });
+
+    test("names the exit status when the failing validator wrote nothing", () => {
+      assertOnlyRequestProblems(runWith("process.exit(3);\n"), [
+        "manifest: manifest.mjs exited with status 3",
+      ]);
+    });
+
+    test("reports a validator that prints no report", () => {
+      assertOnlyRequestProblems(runWith('console.log("not json");\n'), [
+        "manifest: manifest.mjs printed no report",
+      ]);
+    });
+
+    test("gives the validator the workspace and the manifest in its request", () => {
+      const source =
+        'import { readFileSync } from "node:fs";\n' +
+        'process.stderr.write(readFileSync(0, "utf8")); process.exit(1);\n';
+      const request = (changes) => JSON.parse(requestMessages(runWith(source, changes))[0].slice("manifest: ".length));
+      assert.deepEqual(request({}), { workspace: kindsWorkspace, manifest: "reveng.yaml" });
+      assert.deepEqual(request({ manifest: "other.yaml" }), {
+        workspace: kindsWorkspace,
+        manifest: "other.yaml",
+      });
+    });
+
+    test("reports a manifest that the validator accepts and that cannot be read", () => {
+      const validReport = 'console.log(JSON.stringify({ valid: true, errors: [], warnings: [], lenses: {} }));\n';
+      assertOnlyRequestProblems(runWith(validReport, { manifest: "vanished.yaml" }), [
+        `manifest: cannot read ${join(kindsWorkspace, "vanished.yaml")} (ENOENT)`,
       ]);
     });
   });
