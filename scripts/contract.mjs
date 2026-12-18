@@ -62,7 +62,7 @@ const ID_FORM = `(${ID_PREFIX})-(\\d{3})`;
 const ID_MENTION = new RegExp(`(?<![A-Za-z0-9])${ID_FORM}(?![A-Za-z0-9])`, "g");
 const TABLE_ROW_ID = new RegExp(`^ {0,3}\\|?[ \\t]*${ID_FORM}[ \\t]*(?:\\||$)`);
 const HEADING_ID = new RegExp(`^ {0,3}###[ \\t]+${ID_FORM}:`);
-const CITATION_USE = /\[[^[\]]+\]\[([^[\]]+)\]/g;
+const CITATION_ID = /^\[([^[\]]+)\]/;
 const NOT_ESTABLISHED = "Not established";
 const MERMAID_INFO = "mermaid";
 const ITEM_END_HEADING = /^ {0,3}#{1,3}(?:[ \t]|$)/;
@@ -527,8 +527,35 @@ function citationProblem(line, message) {
   return documentProblem("citation", line, message);
 }
 
+function closingBracketIndex(text, opening) {
+  let depth = 0;
+  for (let index = opening; index < text.length; index += 1) {
+    if (text[index] === "\\") index += 1;
+    else if (text[index] === "[") depth += 1;
+    else if (text[index] === "]" && (depth -= 1) === 0) return index;
+  }
+  return -1;
+}
+
+function citationIds(text) {
+  const ids = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\\") {
+      index += 1;
+    } else if (text[index] === "[") {
+      const closing = closingBracketIndex(text, index);
+      const use = closing > index + 1 ? CITATION_ID.exec(text.slice(closing + 1)) : null;
+      if (use !== null) {
+        ids.push(use[1]);
+        index = closing + use[0].length;
+      }
+    }
+  }
+  return ids;
+}
+
 function citationUses(line) {
-  return [...line.prose.matchAll(CITATION_USE)].map((use) => ({ id: use[1], line: line.number }));
+  return citationIds(line.prose).map((id) => ({ id, line: line.number }));
 }
 
 function citationCount(line) {

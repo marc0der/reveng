@@ -1691,6 +1691,24 @@ describe("contract script item citation check", () => {
       assert.deepEqual(problemsOf(runText(text)), []);
     });
 
+    test("accepts a citation whose label holds balanced brackets", () => {
+      const text = changeValid(ITEM_ROW, "| ITM-001 | Order | [the [legacy] notes][notes] |");
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
+    test("counts a citation whose label holds balanced brackets in a conflict row", () => {
+      const row = "| SCN-001 | One clerk ([the [old] notes][notes]). | Two buttons ([a [b] c][screen]). |";
+      assert.deepEqual(problemsOf(runText(changeValid(CONFLICT_ROW, row))), []);
+    });
+
+    test("does not take an escaped bracket as the start of a label", () => {
+      const row = "| ITM-001 | Order | \\[order notes][notes] |";
+      const text = changeValid(ITEM_ROW, row);
+      assert.deepEqual(problemsOfCheck(runText(text), "citation").map((problem) => problem.line), [
+        lineNumberOf(text, row),
+      ]);
+    });
+
     test("accepts a citation in any cell of the row", () => {
       const text = changeValid(ITEM_ROW, "| ITM-001 | Order ([order notes][notes]) | None. |");
       assert.deepEqual(problemsOf(runText(text)), []);
