@@ -143,6 +143,7 @@ export function scanLines(lines) {
   let paragraph = [];
   let openFence;
   let insideComment = false;
+  let insideTable = false;
   const containerColumn = () => listItemColumns.at(-1) ?? 0;
   const endParagraph = () => {
     scanned.push(...scanParagraph(paragraph));
@@ -166,6 +167,7 @@ export function scanLines(lines) {
       endParagraph();
       scanned.push({ number, text, fence: undefined, prose: text, comment: true });
       insideComment = !text.includes(HTML_COMMENT_CLOSING);
+      insideTable &&= holdsTableCells(text);
       return;
     }
     if (!blank) {
@@ -174,6 +176,7 @@ export function scanLines(lines) {
     const opening = openingFence(text, containerColumn());
     if (opening !== null) {
       endParagraph();
+      insideTable = false;
       const fence = { info: opening.info.trim(), line: number };
       openFence = { marker: opening.marker, containerColumn: containerColumn(), fence };
       scanned.push({ number, text, fence, prose: "" });
@@ -181,9 +184,10 @@ export function scanLines(lines) {
     }
     const contentColumn = listItemContentColumn(text, containerColumn());
     if (contentColumn !== undefined) listItemColumns.push(contentColumn);
-    if (startsParagraph(text)) endParagraph();
+    insideTable = insideTable ? holdsTableCells(text) : startsTable(text, lines[index + 1] ?? "");
+    if (insideTable || startsParagraph(text)) endParagraph();
     paragraph.push({ number, text });
-    if (blank || isSingleLineBlock(text)) endParagraph();
+    if (blank || insideTable || isSingleLineBlock(text)) endParagraph();
   });
   endParagraph();
   return scanned;

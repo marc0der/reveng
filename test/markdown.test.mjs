@@ -284,6 +284,31 @@ describe("scanLines code spans", () => {
     });
   }
 
+  test("opens no span from a table row without a leading bar into the next row", () => {
+    const rows = ["a | b", "--|--", "c `d | e", "f | g` h"];
+    assert.deepEqual(proseOf(rows.join("\n")), rows);
+  });
+
+  test("opens no span from a paragraph into the header row of a table without a leading bar", () => {
+    const lines = ["`x", "a | b`", "--|--"];
+    assert.deepEqual(proseOf(lines.join("\n")), lines);
+  });
+
+  test("blanks a span over lines with a bar when no delimiter row makes them a table", () => {
+    assert.deepEqual(proseOf("`a | b\nc` d"), ["      ", "   d"]);
+  });
+
+  for (const [name, between] of [
+    ["a line without a bar", ["c"]],
+    ["a fenced block", ["```", "x | y", "```"]],
+    ["a comment line without a bar", ["<!-- x -->"]],
+  ]) {
+    test(`ends a table without a leading bar at ${name}`, () => {
+      const prose = proseOf(["a | b", "--|--", ...between, "`c | d", "e`"].join("\n"));
+      assert.deepEqual(prose.slice(-2), ["      ", "  "]);
+    });
+  }
+
   test("opens no span across a fenced block", () => {
     assert.deepEqual(proseOf("`a\n```\nx\n```\nb`"), ["`a", "", "", "", "b`"]);
   });

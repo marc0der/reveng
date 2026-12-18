@@ -1307,6 +1307,14 @@ describe("contract script id check", () => {
         assert.deepEqual(problemsOf(runText(text)), []);
       });
 
+      test("reads a row without a leading bar after an unclosed backtick as a definition", () => {
+        const rows = "ITM-001 | Order `draft | [order notes][notes] |\nITM-002 | Invoice` | [notes][notes] |";
+        const text = withLine(SUMMARY_LINE, `${SUMMARY_TEXT} See ITM-002.`).replace(ITEM_ROW, rows);
+        const barless = withoutLeadingBars(text);
+        assert.ok(barless.includes(rows));
+        assert.deepEqual(problemsOf(runText(barless)), []);
+      });
+
       test("reads the Items table reduced to its ITM-001 row as a mention, not as a definition", () => {
         const text = changeValid(`${ITEM_TABLE_HEAD}\n${ITEM_ROW}`, ITEM_ROW);
         assert.deepEqual(problemsOf(runText(text)), [
