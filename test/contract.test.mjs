@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -14,7 +15,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { stringify } from "yaml";
+import { parse as parseYaml, stringify } from "yaml";
 import { parseTemplate } from "../scripts/lib/template.mjs";
 
 const scriptsDirectory = fileURLToPath(new URL("../scripts", import.meta.url));
@@ -170,7 +171,7 @@ describe("contract script with a well-formed request", () => {
       cite: { kinds: ["screenshots", "documentation"] },
       manifest: "other.yaml",
       promote: "out/final.md",
-      package: root,
+      package: repositoryRoot,
     });
     assert.deepEqual(result.output.problems, []);
   });
@@ -2392,7 +2393,7 @@ describe("contract script citation targets", () => {
     writeFileIn(workspace, ATTEMPT, attempt);
 
     test("resolves a citation against the directory of the canonical path", () => {
-      const result = run({ document: ATTEMPT, promote: CANONICAL, package: workspace });
+      const result = run({ document: ATTEMPT, promote: CANONICAL, package: repositoryRoot });
       assert.deepEqual(problemsOf(result), []);
     });
 
@@ -2899,7 +2900,7 @@ describe("contract script limits on document problems", () => {
   });
 });
 
-describe("contract script promotion setup", () => {
+describe("contract script promotion", () => {
   const CANONICAL = "reveng/analyses/domain.md";
   const ATTEMPT = "reveng/analyses/.attempts/domain.1.md";
   const PREVIOUS = "reveng/analyses/.attempts/domain.previous.md";
@@ -3119,6 +3120,245 @@ describe("contract script promotion setup", () => {
       assert.equal(result.status, 0);
       assert.equal(result.output.problems[0].check, "request");
       assert.equal(existsSync(join(root, "no")), false);
+    });
+  });
+
+  describe("the promoted document", () => {
+    const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
+    const GENERATED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+    const NOTHING_CITED = [
+      "# Sample analysis",
+      "",
+      "## 1. Summary",
+      "",
+      "Nothing is established.",
+      "",
+      "## 2. Items",
+      "",
+      "| ID | Item | Evidence |",
+      "|----|------|----------|",
+      "| ITM-001 | Order | Not established |",
+      "",
+      "## 3. Flows",
+      "",
+      "### FLW-001: Approve an order",
+      "",
+      "Not established",
+      "",
+      DIAGRAM,
+      "",
+      "## Open conflicts",
+      "",
+      "None found.",
+      "",
+      "## Sources",
+      "",
+      "None found.",
+      "",
+    ].join("\n");
+
+    function promotedIn(root, path = CANONICAL) {
+      const text = textAt(root, path);
+      const match = FRONTMATTER.exec(text);
+      assert.notEqual(match, null, "the promoted file starts with frontmatter");
+      return { block: match[0], provenance: parseYaml(match[1]).reveng, body: text.slice(match[0].length) };
+    }
+
+    function packageRootWith(content) {
+      const root = mkdtempSync(join(workspace, "package-"));
+      writeFileSync(join(root, "package.json"), typeof content === "string" ? content : JSON.stringify(content));
+      return root;
+    }
+
+    function kindsPromotion(manifest, cite, notes, screen) {
+      const root = promotionWorkspace({
+        ...KINDS_FILES,
+        "reveng.yaml": stringify(manifest),
+        [ATTEMPT]: validDocumentCiting(notes, screen),
+      });
+      return { root, result: promoteIn(root, { cite }) };
+    }
+
+    test("writes the provenance block above the attempt, unchanged", () => {
+      const root = promotionWorkspace();
+      const result = promoteIn(root);
+      assert.deepEqual(result.output, { verdict: "ok", problems: [], omitted: 0, promoted: CANONICAL });
+      const { block, body, provenance } = promotedIn(root);
+      assert.equal(body, attemptText);
+      assert.ok(block.startsWith("---\nreveng:\n"));
+      assert.deepEqual(Object.keys(provenance), [
+        "document",
+        "version",
+        "revision",
+        "dirty",
+        "generated",
+        "inputs",
+      ]);
+    });
+
+    test("names the document of the template and gives revision none and dirty false", () => {
+      const root = promotionWorkspace();
+      promoteIn(root);
+      const { provenance } = promotedIn(root);
+      assert.equal(provenance.document, "sample-analysis");
+      assert.equal(provenance.revision, "none");
+      assert.equal(provenance.dirty, false);
+    });
+
+    test("takes the version from the package.json of the package root", () => {
+      const root = promotionWorkspace();
+      promoteIn(root);
+      const { version } = JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8"));
+      assert.equal(promotedIn(root).provenance.version, version);
+      for (const odd of ["9.8.7", "1.0", "10", "0.3.0-beta.1"]) {
+        writeFileIn(root, ATTEMPT, attemptText);
+        promoteIn(root, { package: packageRootWith({ name: "odd", version: odd }) });
+        assert.strictEqual(promotedIn(root).provenance.version, odd);
+      }
+    });
+
+    test("gives the time of promotion in UTC to the second", () => {
+      const root = promotionWorkspace();
+      const before = Math.floor(Date.now() / 1000) * 1000;
+      promoteIn(root);
+      const after = Date.now();
+      const { generated } = promotedIn(root).provenance;
+      assert.match(generated, GENERATED);
+      assert.ok(Date.parse(generated) >= before && Date.parse(generated) <= after, generated);
+    });
+
+    test("writes each kind of inputs and the list of cite files on one line", () => {
+      const filesRoot = promotionWorkspace();
+      promoteIn(filesRoot);
+      assert.match(promotedIn(filesRoot).block, /^  inputs: \{ files: \[.*\] \}$/m);
+      const { root } = kindsPromotion(
+        KINDS_MANIFEST,
+        { kinds: ["transcripts", "screenshots"] },
+        "../../evidence/prepared/home.md#L1",
+        "../../evidence/interviews/one.txt#L1",
+      );
+      const { block } = promotedIn(root);
+      assert.match(block, /^ {4}transcripts: \{ .*files: 1 \}$/m);
+      assert.match(block, /^ {4}screenshots: \{ .*files: 1 \}$/m);
+    });
+
+    test("lists each path of cite files as the request gives it", () => {
+      const root = promotionWorkspace();
+      promoteIn(root, { cite: { files: ["./evidence/notes.md", SCREEN_FILE] } });
+      assert.deepEqual(promotedIn(root).provenance.inputs, { files: ["./evidence/notes.md", SCREEN_FILE] });
+    });
+
+    test("lists the entries and the file count of each cite kind, in the order of the request", () => {
+      const { root, result } = kindsPromotion(
+        KINDS_MANIFEST,
+        { kinds: ["transcripts", "screenshots"] },
+        "../../evidence/prepared/home.md#L1",
+        "../../evidence/interviews/one.txt#L1",
+      );
+      assert.deepEqual(problemsOf(result), []);
+      const { inputs } = promotedIn(root).provenance;
+      assert.deepEqual(Object.keys(inputs), ["transcripts", "screenshots"]);
+      assert.deepEqual(inputs, {
+        transcripts: { entries: ["evidence/interviews/"], files: 1 },
+        screenshots: { entries: ["evidence/prepared/"], files: 1 },
+      });
+    });
+
+    test("counts each file of a kind once, whichever entries select it", () => {
+      const documentation = { paths: ["docs/", "*/guide.md"] };
+      const manifest = { ...KINDS_MANIFEST, evidence: { ...KINDS_MANIFEST.evidence, documentation } };
+      const { root, result } = kindsPromotion(
+        manifest,
+        { kinds: ["documentation"] },
+        "../../docs/guide.md#L1",
+        "../../docs/guide.md#L2",
+      );
+      assert.deepEqual(problemsOf(result), []);
+      assert.deepEqual(promotedIn(root).provenance.inputs, {
+        documentation: { entries: ["docs/", "*/guide.md"], files: 1 },
+      });
+    });
+
+    test("lists no input for a document that cites nothing and names no kind", () => {
+      const root = promotionWorkspace({ ...KINDS_FILES, [ATTEMPT]: NOTHING_CITED });
+      const result = promoteIn(root, { cite: { kinds: [] } });
+      assert.deepEqual(requestMessages(result), []);
+      assert.deepEqual(promotedIn(root).provenance.inputs, {});
+    });
+
+    test("leaves the document it checked as it was", () => {
+      const root = promotionWorkspace();
+      promoteIn(root);
+      assert.equal(textAt(root, ATTEMPT), attemptText);
+    });
+
+    test("keeps the line endings and the missing final newline of the attempt", () => {
+      for (const text of [attemptText.replaceAll("\n", "\r\n"), attemptText.trimEnd()]) {
+        const root = promotionWorkspace({ [ATTEMPT]: text });
+        assert.deepEqual(problemsOf(promoteIn(root)), []);
+        assert.equal(promotedIn(root).body, text);
+      }
+    });
+
+    test("creates the directories of the canonical path and reports the path as given", () => {
+      const root = promotionWorkspace();
+      const result = promoteIn(root, { promote: "./new/dir/final.md", document: ATTEMPT });
+      assert.equal(result.output.promoted, "./new/dir/final.md");
+      assert.equal(promotedIn(root, "new/dir/final.md").body, attemptText);
+    });
+
+    test("writes no file other than the canonical file, the problems file and the move", () => {
+      const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+      promoteIn(root);
+      assert.deepEqual(readdirSync(join(root, "reveng/analyses")).sort(), [".attempts", "domain.md"]);
+      assert.deepEqual(readdirSync(join(root, "reveng/analyses/.attempts")).sort(), [
+        "domain.1.md",
+        "domain.1.md.problems.json",
+        "domain.previous.md",
+      ]);
+    });
+
+    test("leaves no canonical file and no promoted path when a problem blocks the check", () => {
+      const root = promotionWorkspace({ [ATTEMPT]: brokenText });
+      const result = promoteIn(root);
+      assert.equal(result.output.verdict, "blocked");
+      assert.equal(result.output.promoted, null);
+      assert.equal(existsSync(join(root, CANONICAL)), false);
+    });
+
+    for (const [name, content, message] of [
+      ["is missing", undefined, (path) => `package: cannot read ${path} (ENOENT)`],
+      ["has no version", { name: "x" }, (path) => `package: ${path} has no version`],
+      ["has a version that is no string", { version: 5 }, (path) => `package: ${path} has no version`],
+      ["has an empty version", { version: "" }, (path) => `package: ${path} has no version`],
+      ["is null", "null", (path) => `package: ${path} has no version`],
+      ["is a list", "[]", (path) => `package: ${path} has no version`],
+    ]) {
+      test(`blocks a promotion when package.json ${name}`, () => {
+        const root = promotionWorkspace({ [CANONICAL]: "the old document\n" });
+        const packageRoot = content === undefined ? mkdtempSync(join(workspace, "package-")) : packageRootWith(content);
+        const result = promoteIn(root, { package: packageRoot });
+        assertOnlyRequestProblems(result, [message(join(packageRoot, "package.json"))]);
+        assert.equal(result.output.promoted, null);
+        assert.equal(existsSync(join(root, CANONICAL)), false);
+        assert.equal(textAt(root, PREVIOUS), "the old document\n");
+      });
+    }
+
+    test("blocks a promotion when package.json is not valid JSON", () => {
+      const packageRoot = packageRootWith("{ not json");
+      const result = promoteIn(promotionWorkspace(), { package: packageRoot });
+      const path = join(packageRoot, "package.json");
+      assert.equal(requestMessages(result).length, 1);
+      assert.ok(requestMessages(result)[0].startsWith(`package: ${path} is not valid JSON: `));
+      assert.equal(result.output.problems[0].check, "request");
+    });
+
+    test("does not read package.json without promote", () => {
+      const root = promotionWorkspace();
+      const bare = mkdtempSync(join(workspace, "package-"));
+      const result = promoteIn(root, { promote: undefined, package: bare, document: ATTEMPT });
+      assert.equal(requestMessages(result).some((message) => message.startsWith("package:")), false);
     });
   });
 });

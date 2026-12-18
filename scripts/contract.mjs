@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse as parseYaml } from "yaml";
+import { Document, isScalar, isSeq, parse as parseYaml, visit } from "yaml";
 import { fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
 import { runManifestValidator } from "./lib/manifest-validator.mjs";
 import { loadMermaidParser } from "./lib/mermaid.mjs";
@@ -19,6 +19,8 @@ const ATTEMPTS_DIRECTORY = ".attempts";
 const DOCUMENT_EXTENSION = ".md";
 const PREVIOUS_SUFFIX = `.previous${DOCUMENT_EXTENSION}`;
 const PROBLEMS_SUFFIX = ".problems.json";
+const PACKAGE_MANIFEST = "package.json";
+const NO_REVISION = "none";
 const SCRIPTS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const NEWLINE_BYTE = 0x0a;
 const FRONTMATTER_FENCE = "---";
@@ -173,22 +175,48 @@ function evidenceOfKinds(request, manifestPath) {
       ),
     };
   }
-  const files = request.cite.kinds.flatMap((kind) => {
+  const selections = request.cite.kinds.map((kind) => {
     const { paths = [], prepared = [] } = evidence[kind];
     const entries = prepared.length > 0 ? prepared : paths;
-    return entries.flatMap((entry) => selectFiles(request.workspace, entry));
+    const files = new Set(entries.flatMap((entry) => selectFiles(request.workspace, entry)));
+    return { kind, entries, files };
   });
-  return { messages: [], files: new Set(files) };
+  return {
+    messages: [],
+    files: new Set(selections.flatMap(({ files }) => [...files])),
+    inputs: Object.fromEntries(
+      selections.map(({ kind, entries, files }) => [kind, { entries, files: files.size }]),
+    ),
+  };
 }
 
 function readEvidence(request) {
   const { cite, workspace, manifest = DEFAULT_MANIFEST } = request;
   if (checkCite(cite).length > 0 || !isNonEmptyString(workspace)) return { messages: [] };
   if (cite.files !== undefined) {
-    return { messages: [], files: new Set(cite.files.map((file) => resolve(workspace, file))) };
+    return {
+      messages: [],
+      files: new Set(cite.files.map((file) => resolve(workspace, file))),
+      inputs: { files: cite.files },
+    };
   }
   if (!isNonEmptyString(manifest)) return { messages: [] };
   return evidenceOfKinds(request, manifest);
+}
+
+function readPackageVersion({ promote, package: packageRoot }) {
+  if (!isNonEmptyString(promote) || !isNonEmptyString(packageRoot)) return { messages: [] };
+  const path = join(packageRoot, PACKAGE_MANIFEST);
+  const read = readText(path, "package");
+  if (read.text === undefined) return read;
+  let manifest;
+  try {
+    manifest = JSON.parse(read.text);
+  } catch (error) {
+    return { messages: [`package: ${path} is not valid JSON: ${error.message}`] };
+  }
+  if (!isNonEmptyString(manifest?.version)) return { messages: [`package: ${path} has no version`] };
+  return { messages: [], version: manifest.version };
 }
 
 function citationTargets({ workspace, document, promote }, allowedFiles) {
@@ -216,17 +244,21 @@ function checkRequest(request) {
   const document = readDocument(request);
   const template = readTemplate(request);
   const evidence = readEvidence(request);
+  const packageVersion = readPackageVersion(request);
   const messages = [
     ...checkFields(request),
     ...document.messages,
     ...template.messages,
     ...evidence.messages,
+    ...packageVersion.messages,
   ];
   return {
     problems: messages.map(requestProblem),
     documentText: document.text,
     template: template.template,
     targets: messages.length === 0 ? citationTargets(request, evidence.files) : undefined,
+    version: packageVersion.version,
+    inputs: evidence.inputs,
   };
 }
 
@@ -752,6 +784,29 @@ function writeProblemsFile({ workspace, document, promote }, orderedProblems) {
   writeFileSync(file, `${JSON.stringify(orderedProblems, null, 2)}\n`);
 }
 
+function provenanceBlock(fields) {
+  const yamlDocument = new Document({ reveng: fields });
+  visit(yamlDocument, {
+    Map(_, map) {
+      if (map.items.every(({ value }) => isScalar(value) || isSeq(value))) map.flow = true;
+    },
+  });
+  return `${FRONTMATTER_FENCE}\n${yamlDocument.toString({ lineWidth: 0 })}${FRONTMATTER_FENCE}\n`;
+}
+
+function writePromotedDocument(promotePath, checked) {
+  const provenance = provenanceBlock({
+    document: checked.template.document,
+    version: checked.version,
+    revision: NO_REVISION,
+    dirty: false,
+    generated: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    inputs: checked.inputs,
+  });
+  mkdirSync(dirname(promotePath), { recursive: true });
+  writeFileSync(promotePath, `${provenance}${checked.documentText}`);
+}
+
 async function main() {
   const parsed = parseRequest(readFileSync(0, "utf8"));
   const { request } = parsed;
@@ -764,7 +819,9 @@ async function main() {
       : await checkDocument(checked.documentText, checked.template, checked.targets);
   const orderedProblems = orderProblems(problems);
   if (request !== undefined) writeProblemsFile(request, orderedProblems);
-  process.stdout.write(renderResult(orderedProblems, null));
+  const passes = orderedProblems.length === 0 && promotePath !== undefined;
+  if (passes) writePromotedDocument(promotePath, checked);
+  process.stdout.write(renderResult(orderedProblems, passes ? request.promote : null));
 }
 
 await main();
