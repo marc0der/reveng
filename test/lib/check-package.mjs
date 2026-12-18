@@ -262,13 +262,22 @@ function rankingLines(lines) {
   return end === -1 ? rest : rest.slice(0, end);
 }
 
+function readRulesLines(root, file) {
+  const path = join(root, file);
+  if (!existsSync(path)) return undefined;
+  return readFileSync(path, "utf8").split("\n").map((line) => line.trimEnd());
+}
+
+function missingHeadingProblems(file, lines, headings) {
+  return headings
+    .filter((heading) => !lines.includes(heading))
+    .map((heading) => `${file}: no heading ${heading}`);
+}
+
 function checkEvidenceRules(root) {
-  const path = join(root, EVIDENCE_RULES);
-  if (!existsSync(path)) return [`${EVIDENCE_RULES}: missing`];
-  const lines = readFileSync(path, "utf8").split("\n").map((line) => line.trimEnd());
-  const missingHeadings = EVIDENCE_RULES_HEADINGS.filter((heading) => !lines.includes(heading)).map(
-    (heading) => `${EVIDENCE_RULES}: no heading ${heading}`,
-  );
+  const lines = readRulesLines(root, EVIDENCE_RULES);
+  if (lines === undefined) return [`${EVIDENCE_RULES}: missing`];
+  const missingHeadings = missingHeadingProblems(EVIDENCE_RULES, lines, EVIDENCE_RULES_HEADINGS);
   const ranking = rankingLines(lines)?.join("\n");
   const unrankedKinds =
     ranking === undefined
