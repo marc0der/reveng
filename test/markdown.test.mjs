@@ -167,8 +167,50 @@ describe("scanLines code spans", () => {
     assert.equal(line.prose.trim(), "x");
   });
 
-  test("opens no span across lines", () => {
-    assert.deepEqual(proseOf("`a\nb`"), ["`a", "b`"]);
+  test("blanks a span that continues onto the next line of a paragraph on both lines", () => {
+    assert.deepEqual(proseOf("a `b\nc` d"), ["a   ", "   d"]);
+  });
+
+  test("blanks a span over three lines of a paragraph, the middle line whole", () => {
+    assert.deepEqual(proseOf("`a\n{{ b }}\nc`"), ["  ", "       ", "  "]);
+  });
+
+  test("blanks a span that continues onto an indented line of a list item", () => {
+    assert.deepEqual(proseOf("- a `b\n  c` d"), ["- a   ", "     d"]);
+  });
+
+  test("keeps the text after a wrapped span closes, before a later span", () => {
+    assert.deepEqual(proseOf("`a\nb` {{ x }} `c`"), ["  ", "   {{ x }}    "]);
+  });
+
+  test("opens no span across a blank line", () => {
+    assert.deepEqual(proseOf("`a\n\nb`"), ["`a", "", "b`"]);
+    assert.deepEqual(proseOf("`a\n \t\nb`"), ["`a", " \t", "b`"]);
+  });
+
+  for (const [name, line] of [
+    ["an ATX heading", "### b`"],
+    ["a table row", "| b` |"],
+    ["a bullet list item", "- b`"],
+    ["an ordered list item", "1. b`"],
+    ["a block quote", "> b`"],
+  ]) {
+    test(`opens no span from a paragraph into ${name}`, () => {
+      assert.deepEqual(proseOf(`\`a\n${line}`), ["`a", line]);
+    });
+  }
+
+  for (const [name, line] of [
+    ["an ATX heading", "## a `b"],
+    ["a table row", "| a `b"],
+  ]) {
+    test(`opens no span from ${name} into the next line`, () => {
+      assert.deepEqual(proseOf(`${line}\nc\``), [line, "c`"]);
+    });
+  }
+
+  test("opens no span across a fenced block", () => {
+    assert.deepEqual(proseOf("`a\n```\nx\n```\nb`"), ["`a", "", "", "", "b`"]);
   });
 });
 

@@ -1,6 +1,10 @@
 const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const SECOND_LEVEL_HEADING = /^##[ \t]+\S/;
+export const TABLE_ROW = /^ {0,3}\|/;
+const BLANK_LINE = /^[ \t]*$/;
+const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const LIST_ITEM_OR_BLOCK_QUOTE = /^ {0,3}(?:>|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/;
 const BACKTICK_RUN = /`+/y;
 const BACKTICK_RUNS = /`+/g;
 
@@ -40,7 +44,7 @@ function blankCodeSpans(text) {
         index += length;
       } else {
         const end = closing + length;
-        blanked += " ".repeat(end - index);
+        blanked += text.slice(index, end).replace(/[^\n]/g, " ");
         index = end;
       }
     } else {
@@ -55,24 +59,49 @@ export function splitLines(text) {
   return text.replace(/\r\n/g, "\n").split("\n");
 }
 
+function isSingleLineBlock(text) {
+  return ATX_HEADING.test(text) || TABLE_ROW.test(text);
+}
+
+function startsParagraph(text) {
+  return BLANK_LINE.test(text) || isSingleLineBlock(text) || LIST_ITEM_OR_BLOCK_QUOTE.test(text);
+}
+
+function scanParagraph(paragraph) {
+  const prose = blankCodeSpans(paragraph.map((line) => line.text).join("\n")).split("\n");
+  return paragraph.map((line, index) => ({ ...line, fence: undefined, prose: prose[index] }));
+}
+
 export function scanLines(lines) {
+  const scanned = [];
+  let paragraph = [];
   let marker;
   let fence;
-  return lines.map((text, index) => {
+  const endParagraph = () => {
+    scanned.push(...scanParagraph(paragraph));
+    paragraph = [];
+  };
+  lines.forEach((text, index) => {
     const number = index + 1;
     if (marker !== undefined) {
-      const inside = { number, text, fence, prose: "" };
+      scanned.push({ number, text, fence, prose: "" });
       if (closesFence(text, marker)) marker = undefined;
-      return inside;
+      return;
     }
     const opening = FENCE_OPENING.exec(text);
     if (opensFence(opening)) {
+      endParagraph();
       marker = opening[1];
       fence = { info: opening[2].trim(), line: number };
-      return { number, text, fence, prose: "" };
+      scanned.push({ number, text, fence, prose: "" });
+      return;
     }
-    return { number, text, fence: undefined, prose: blankCodeSpans(text) };
+    if (startsParagraph(text)) endParagraph();
+    paragraph.push({ number, text });
+    if (BLANK_LINE.test(text) || isSingleLineBlock(text)) endParagraph();
   });
+  endParagraph();
+  return scanned;
 }
 
 export function fencedBlocks(scannedLines) {

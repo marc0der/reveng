@@ -1036,6 +1036,19 @@ describe("contract script placeholder check", () => {
     assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, "{{", 5)]);
   });
 
+  test("skips a marker inside a code span that continues onto the next line", () => {
+    const text = withLine(SUMMARY_LINE, "Write `{{\nname }}` here.");
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+
+  test("reports a marker after a wrapped code span closes and before a later span", () => {
+    const result = runText(withLine(SUMMARY_LINE, "Text `a\nb` {{ name }} `c`."));
+    assert.deepEqual(problemsOf(result), [
+      placeholderProblem(SUMMARY_LINE + 1, "{{", 4),
+      placeholderProblem(SUMMARY_LINE + 1, "}}", 12),
+    ]);
+  });
+
   test("reports a marker after an unclosed backtick", () => {
     const result = runText(withLine(SUMMARY_LINE, "`{{ x"));
     assert.deepEqual(problemsOf(result), [placeholderProblem(SUMMARY_LINE, "{{", 2)]);
