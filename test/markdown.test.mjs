@@ -466,6 +466,12 @@ describe("secondLevelHeadings", () => {
     ]);
   });
 
+  test("lists a ## line after a block that a fence indented three spaces closes", () => {
+    assert.deepEqual(secondLevelHeadings(scan("```\n## no\n   ```\n## yes")), [
+      { line: 4, text: "## yes" },
+    ]);
+  });
+
   test("skips a ## line inside an HTML comment block and lists one after it", () => {
     assert.deepEqual(secondLevelHeadings(scan("<!--\n## no\n-->\n## yes")), [
       { line: 4, text: "## yes" },
