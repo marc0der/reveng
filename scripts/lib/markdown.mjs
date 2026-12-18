@@ -7,6 +7,7 @@ const LEADING_SPACES = /^ */;
 const SECOND_LEVEL_HEADING = /^ {0,3}##(?:[ \t]|$)/;
 const CLOSING_HASHES = /[ \t]+#+[ \t]*$/;
 export const TABLE_ROW = /^ {0,3}\|/;
+const DELIMITER_ROW = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const BLANK_LINE = /^[ \t]*$/;
 const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const LIST_ITEM_OR_BLOCK_QUOTE = /^ {0,3}(?:>|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/;
@@ -91,6 +92,36 @@ function blankCodeSpans(text) {
 
 export function splitLines(text) {
   return text.replace(/\r\n/g, "\n").split("\n");
+}
+
+function unescapedPipeIndices(text) {
+  const indices = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\\") index += 1;
+    else if (text[index] === "|") indices.push(index);
+  }
+  return indices;
+}
+
+function cellCount(text) {
+  const trimmed = text.trim();
+  const pipes = unescapedPipeIndices(trimmed);
+  const leading = pipes[0] === 0 ? 1 : 0;
+  const trailing = trimmed.length > 1 && pipes.at(-1) === trimmed.length - 1 ? 1 : 0;
+  return pipes.length + 1 - leading - trailing;
+}
+
+export function holdsTableCells(text) {
+  return unescapedPipeIndices(text).length > 0;
+}
+
+export function startsTable(headerText, delimiterText) {
+  return (
+    holdsTableCells(headerText) &&
+    holdsTableCells(delimiterText) &&
+    DELIMITER_ROW.test(delimiterText) &&
+    cellCount(headerText) === cellCount(delimiterText)
+  );
 }
 
 function isSingleLineBlock(text) {

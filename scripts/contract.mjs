@@ -12,7 +12,14 @@ import {
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Document, isScalar, isSeq, parse as parseYaml, visit } from "yaml";
-import { fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
+import {
+  fencedBlocks,
+  holdsTableCells,
+  scanLines,
+  secondLevelHeadings,
+  splitLines,
+  startsTable,
+} from "./lib/markdown.mjs";
 import { runManifestValidator } from "./lib/manifest-validator.mjs";
 import { loadMermaidParser } from "./lib/mermaid.mjs";
 import { selectFiles } from "./lib/select.mjs";
@@ -55,7 +62,6 @@ const ID_FORM = `(${ID_PREFIX})-(\\d{3})`;
 const ID_MENTION = new RegExp(`(?<![A-Za-z0-9])${ID_FORM}(?![A-Za-z0-9])`, "g");
 const TABLE_ROW_ID = new RegExp(`^ {0,3}\\|?[ \\t]*${ID_FORM}[ \\t]*(?:\\||$)`);
 const HEADING_ID = new RegExp(`^ {0,3}###[ \\t]+${ID_FORM}:`);
-const DELIMITER_ROW = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const CITATION_USE = /\[[^[\]]+\]\[([^[\]]+)\]/g;
 const NOT_ESTABLISHED = "Not established";
 const MERMAID_INFO = "mermaid";
@@ -380,43 +386,22 @@ function sectionOfEachLine(lines, headings) {
   });
 }
 
-function unescapedPipeIndices(text) {
-  const indices = [];
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === "\\") index += 1;
-    else if (text[index] === "|") indices.push(index);
-  }
-  return indices;
+function isTableLine(line) {
+  return line !== undefined && line.fence === undefined && holdsTableCells(line.text);
 }
 
-function cellCount(text) {
-  const trimmed = text.trim();
-  const pipes = unescapedPipeIndices(trimmed);
-  const leading = pipes[0] === 0 ? 1 : 0;
-  const trailing = trimmed.length > 1 && pipes.at(-1) === trimmed.length - 1 ? 1 : 0;
-  return pipes.length + 1 - leading - trailing;
-}
-
-function holdsTableCells(line) {
-  return line !== undefined && line.fence === undefined && unescapedPipeIndices(line.text).length > 0;
-}
-
-function startsTable(header, delimiter) {
-  return (
-    holdsTableCells(header) &&
-    holdsTableCells(delimiter) &&
-    DELIMITER_ROW.test(delimiter.text) &&
-    cellCount(header.text) === cellCount(delimiter.text)
-  );
+function startsTableAt(lines, index) {
+  const [header, delimiter] = [lines[index], lines[index + 1]];
+  return isTableLine(header) && isTableLine(delimiter) && startsTable(header.text, delimiter.text);
 }
 
 function tableBodyRows(lines) {
   const rows = [];
   let index = 0;
   while (index < lines.length) {
-    if (startsTable(lines[index], lines[index + 1])) {
+    if (startsTableAt(lines, index)) {
       index += 2;
-      while (holdsTableCells(lines[index])) {
+      while (isTableLine(lines[index])) {
         rows.push(lines[index]);
         index += 1;
       }
