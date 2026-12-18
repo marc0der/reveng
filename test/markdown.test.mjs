@@ -418,6 +418,32 @@ describe("fencedBlocks", () => {
     assert.deepEqual(blocksOf("- a\n  ```mermaid\n  x\nb"), [{ info: "mermaid", line: 2, content: ["x"] }]);
   });
 
+  test("lists a block inside a block quote without the quote markers", () => {
+    assert.deepEqual(blocksOf("> ```mermaid\n> flowchart LR\n>   A --> B\n> ```\nafter"), [
+      { info: "mermaid", line: 1, content: ["flowchart LR", "  A --> B"] },
+    ]);
+  });
+
+  test("ends a block inside a block quote at a line without the quote marker", () => {
+    assert.deepEqual(blocksOf("> ```mermaid\n> x\n\n```text\ny\n```"), [
+      { info: "mermaid", line: 1, content: ["x"] },
+      { info: "text", line: 4, content: ["y"] },
+    ]);
+  });
+
+  test("lists a block that opens on the line of its list marker", () => {
+    assert.deepEqual(blocksOf("- ```mermaid\n  flowchart LR\n  ```\n\n```text\ny\n```"), [
+      { info: "mermaid", line: 1, content: ["flowchart LR"] },
+      { info: "text", line: 5, content: ["y"] },
+    ]);
+  });
+
+  test("lists a block in a list item inside a block quote", () => {
+    assert.deepEqual(blocksOf("> - a\n>\n>   ```mermaid\n>   x\n>   ```\n> b"), [
+      { info: "mermaid", line: 3, content: ["x"] },
+    ]);
+  });
+
   test("gives each content line its number and its empty prose", () => {
     const [block] = fencedBlocks(scan("a\n```\n`x`\n```"));
     assert.deepEqual(

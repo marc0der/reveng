@@ -15,26 +15,27 @@ const BACKTICK_RUN = /`+/y;
 const BACKTICK_RUNS = /`+/g;
 const HTML_COMMENT_OPENING = /^ {0,3}<!--/;
 const HTML_COMMENT_CLOSING = "-->";
+const BLOCK_QUOTE_MARKER = /^ {0,3}> ?/;
 
 function indentOf(text) {
   return LEADING_SPACES.exec(text)[0].length;
 }
 
-function fenceLine(text, containerColumn, pattern) {
+function fenceLine(text, pattern) {
   const indent = indentOf(text);
-  if (indent < containerColumn || indent - containerColumn > MAXIMUM_BLOCK_INDENT) return null;
+  if (indent > MAXIMUM_BLOCK_INDENT) return null;
   const match = pattern.exec(text.slice(indent));
-  return match === null ? null : { marker: match[1], info: match[2] };
+  return match === null ? null : { marker: match[1], info: match[2], indent };
 }
 
-function openingFence(text, containerColumn) {
-  const opening = fenceLine(text, containerColumn, FENCE_OPENING);
+function openingFence(text) {
+  const opening = fenceLine(text, FENCE_OPENING);
   if (opening === null || (opening.marker[0] === "`" && opening.info.includes("`"))) return null;
   return opening;
 }
 
 function closesFence(text, openFence) {
-  const closing = fenceLine(text, openFence.containerColumn, FENCE_CLOSING);
+  const closing = fenceLine(text, FENCE_CLOSING);
   return (
     closing !== null &&
     closing.marker[0] === openFence.marker[0] &&
@@ -42,14 +43,49 @@ function closesFence(text, openFence) {
   );
 }
 
-function listItemContentColumn(text, containerColumn) {
+function listItemContentWidth(text) {
   const indent = indentOf(text);
-  if (indent - containerColumn > MAXIMUM_BLOCK_INDENT) return undefined;
+  if (indent > MAXIMUM_BLOCK_INDENT) return undefined;
   const match = LIST_ITEM_MARKER.exec(text.slice(indent));
   if (match === null) return undefined;
   const startsBlank = BLANK_LINE.test(text.slice(indent + match[0].length));
   const spaces = startsBlank || match[2].length > MAXIMUM_MARKER_SPACES ? 1 : match[2].length;
   return indent + match[1].length + spaces;
+}
+
+function continueContainer(container, text) {
+  if (container.quote) {
+    const marker = BLOCK_QUOTE_MARKER.exec(text);
+    return marker === null ? null : text.slice(marker[0].length);
+  }
+  if (BLANK_LINE.test(text)) return "";
+  return indentOf(text) >= container.width ? text.slice(container.width) : null;
+}
+
+function continueContainers(containers, text) {
+  let rest = text;
+  for (let index = 0; index < containers.length; index += 1) {
+    const next = continueContainer(containers[index], rest);
+    if (next === null) return { matched: index, rest };
+    rest = next;
+  }
+  return { matched: containers.length, rest };
+}
+
+function openContainers(containers, text) {
+  let rest = text;
+  for (;;) {
+    const marker = BLOCK_QUOTE_MARKER.exec(rest);
+    if (marker !== null) {
+      containers.push({ quote: true });
+      rest = rest.slice(marker[0].length);
+      continue;
+    }
+    const width = listItemContentWidth(rest);
+    if (width === undefined) return rest;
+    containers.push({ quote: false, width });
+    rest = BLANK_LINE.test(rest.slice(width)) ? "" : rest.slice(width);
+  }
 }
 
 function backtickRunLengthAt(text, index) {
@@ -139,12 +175,11 @@ function scanParagraph(paragraph) {
 
 export function scanLines(lines) {
   const scanned = [];
-  const listItemColumns = [];
+  const containers = [];
   let paragraph = [];
   let openFence;
   let insideComment = false;
   let insideTable = false;
-  const containerColumn = () => listItemColumns.at(-1) ?? 0;
   const endParagraph = () => {
     scanned.push(...scanParagraph(paragraph));
     paragraph = [];
@@ -152,10 +187,12 @@ export function scanLines(lines) {
   lines.forEach((text, index) => {
     const number = index + 1;
     const blank = BLANK_LINE.test(text);
+    const { matched, rest } = continueContainers(containers, text);
     if (openFence !== undefined) {
-      if (blank || indentOf(text) >= openFence.containerColumn) {
-        scanned.push({ number, text, fence: openFence.fence, prose: "" });
-        if (closesFence(text, openFence)) {
+      if (matched === containers.length) {
+        const content = rest.slice(Math.min(openFence.indent, indentOf(rest)));
+        scanned.push({ number, text, fence: openFence.fence, prose: "", content });
+        if (closesFence(rest, openFence)) {
           openFence.fence.closingLine = number;
           openFence = undefined;
         }
@@ -170,20 +207,17 @@ export function scanLines(lines) {
       insideTable &&= holdsTableCells(text);
       return;
     }
-    if (!blank) {
-      while (listItemColumns.length > 0 && indentOf(text) < containerColumn()) listItemColumns.pop();
-    }
-    const opening = openingFence(text, containerColumn());
+    containers.length = matched;
+    const leaf = openContainers(containers, rest);
+    const opening = openingFence(leaf);
     if (opening !== null) {
       endParagraph();
       insideTable = false;
       const fence = { info: opening.info.trim(), line: number };
-      openFence = { marker: opening.marker, containerColumn: containerColumn(), fence };
+      openFence = { marker: opening.marker, indent: opening.indent, fence };
       scanned.push({ number, text, fence, prose: "" });
       return;
     }
-    const contentColumn = listItemContentColumn(text, containerColumn());
-    if (contentColumn !== undefined) listItemColumns.push(contentColumn);
     insideTable = insideTable ? holdsTableCells(text) : startsTable(text, lines[index + 1] ?? "");
     if (insideTable || startsParagraph(text)) endParagraph();
     paragraph.push({ number, text });
@@ -193,23 +227,19 @@ export function scanLines(lines) {
   return scanned;
 }
 
-function withoutIndent(text, indent) {
-  return text.slice(Math.min(indent, indentOf(text)));
-}
-
 export function fencedBlocks(scannedLines) {
   const blocks = [];
   for (const line of scannedLines) {
     const { fence } = line;
     if (fence === undefined || line.number === fence.closingLine) continue;
     if (line.number === fence.line) {
-      blocks.push({ info: fence.info, line: line.number, indent: indentOf(line.text), content: [] });
+      blocks.push({ info: fence.info, line: line.number, content: [] });
     } else {
-      const block = blocks.at(-1);
-      block.content.push({ ...line, text: withoutIndent(line.text, block.indent) });
+      const { content, ...scanned } = line;
+      blocks.at(-1).content.push({ ...scanned, text: content });
     }
   }
-  return blocks.map(({ info, line, content }) => ({ info, line, content }));
+  return blocks;
 }
 
 function headingText(text) {

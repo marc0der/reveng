@@ -3018,6 +3018,23 @@ describe("contract script mermaid check", () => {
       assert.deepEqual(problemsOf(runText(text)), []);
     });
 
+    test("reports a broken block inside a block quote at the line of its fence", () => {
+      const quoted = `> ${diagram(BROKEN_FLOWCHART).replaceAll("\n", "\n> ")}`;
+      const text = changeValid(VALID_DIAGRAM, `${VALID_DIAGRAM}\n\n${quoted}`);
+      assert.deepEqual(checksAndLines(runText(text)), [`mermaid:${lineNumberOf(text, `> ${FENCE}`)}`]);
+    });
+
+    test("reports a broken block that opens on the line of its list marker", () => {
+      const listed = `- ${diagram(BROKEN_FLOWCHART).replaceAll("\n", "\n  ")}`;
+      const text = changeValid(VALID_DIAGRAM, `${VALID_DIAGRAM}\n\n${listed}`);
+      assert.deepEqual(checksAndLines(runText(text)), [`mermaid:${lineNumberOf(text, `- ${FENCE}`)}`]);
+    });
+
+    test("takes a valid block inside a block quote as the diagram of a flow", () => {
+      const text = changeValid(VALID_DIAGRAM, `> ${VALID_DIAGRAM.replaceAll("\n", "\n> ")}`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
     test("does not parse a block with another info string", () => {
       const text = changeValid(VALID_DIAGRAM, `${VALID_DIAGRAM}\n\n\`\`\`text\n${BROKEN_FLOWCHART}\n\`\`\``);
       assert.deepEqual(problemsOf(runText(text)), []);
