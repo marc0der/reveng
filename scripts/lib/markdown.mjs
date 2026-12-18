@@ -12,6 +12,8 @@ const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const LIST_ITEM_OR_BLOCK_QUOTE = /^ {0,3}(?:>|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/;
 const BACKTICK_RUN = /`+/y;
 const BACKTICK_RUNS = /`+/g;
+const HTML_COMMENT_OPENING = /^ {0,3}<!--/;
+const HTML_COMMENT_CLOSING = "-->";
 
 function indentOf(text) {
   return LEADING_SPACES.exec(text)[0].length;
@@ -109,6 +111,7 @@ export function scanLines(lines) {
   const listItemColumns = [];
   let paragraph = [];
   let openFence;
+  let insideComment = false;
   const containerColumn = () => listItemColumns.at(-1) ?? 0;
   const endParagraph = () => {
     scanned.push(...scanParagraph(paragraph));
@@ -127,6 +130,12 @@ export function scanLines(lines) {
         return;
       }
       openFence = undefined;
+    }
+    if (insideComment || HTML_COMMENT_OPENING.test(text)) {
+      endParagraph();
+      scanned.push({ number, text, fence: undefined, prose: text, comment: true });
+      insideComment = !text.includes(HTML_COMMENT_CLOSING);
+      return;
     }
     if (!blank) {
       while (listItemColumns.length > 0 && indentOf(text) < containerColumn()) listItemColumns.pop();
@@ -174,6 +183,8 @@ function headingText(text) {
 
 export function secondLevelHeadings(scannedLines) {
   return scannedLines
-    .filter((line) => line.fence === undefined && SECOND_LEVEL_HEADING.test(line.text))
+    .filter(
+      (line) => line.fence === undefined && !line.comment && SECOND_LEVEL_HEADING.test(line.text),
+    )
     .map((line) => ({ line: line.number, text: headingText(line.text) }));
 }

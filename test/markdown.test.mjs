@@ -289,6 +289,45 @@ describe("scanLines code spans", () => {
   });
 });
 
+describe("scanLines HTML comment blocks", () => {
+  test("flags each line from a <!-- line through the first line that holds -->", () => {
+    const lines = scan("before\n\n<!--\n## Example\n\nstill -->\nafter");
+    assert.deepEqual(
+      lines.map((line) => line.comment === true),
+      [false, false, true, true, true, true, false],
+    );
+  });
+
+  test("flags only a one-line comment that closes on its own line", () => {
+    const lines = scan("<!-- guidance -->\n## Heading");
+    assert.deepEqual(
+      lines.map((line) => line.comment === true),
+      [true, false],
+    );
+  });
+
+  test("opens a comment block indented by up to three spaces and not four", () => {
+    assert.equal(scan("   <!--\n## no\n-->")[1].comment, true);
+    assert.equal(scan("    <!--\n## yes\n-->")[1].comment, undefined);
+  });
+
+  test("opens no comment block at a <!-- inside a paragraph line", () => {
+    assert.equal(scan("text <!--\n## yes\n-->")[1].comment, undefined);
+  });
+
+  test("opens no comment block inside a fenced block", () => {
+    assert.equal(scan("```\n<!--\n```\n## yes")[3].comment, undefined);
+  });
+
+  test("keeps a comment line in its prose, so a check can find the <!--", () => {
+    assert.deepEqual(proseOf("<!-- `a` -->"), ["<!-- `a` -->"]);
+  });
+
+  test("opens no code span from a paragraph into a comment block", () => {
+    assert.deepEqual(proseOf("`a\n<!-- b` -->"), ["`a", "<!-- b` -->"]);
+  });
+});
+
 describe("fencedBlocks", () => {
   function blocksOf(text) {
     return fencedBlocks(scan(text)).map(({ info, line, content }) => ({
@@ -423,6 +462,12 @@ describe("secondLevelHeadings", () => {
 
   test("skips a ## line inside a fenced block and lists one after it", () => {
     assert.deepEqual(secondLevelHeadings(scan("```\n## no\n```\n## yes")), [
+      { line: 4, text: "## yes" },
+    ]);
+  });
+
+  test("skips a ## line inside an HTML comment block and lists one after it", () => {
+    assert.deepEqual(secondLevelHeadings(scan("<!--\n## no\n-->\n## yes")), [
       { line: 4, text: "## yes" },
     ]);
   });

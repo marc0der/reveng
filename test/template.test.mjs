@@ -123,6 +123,19 @@ describe("parseTemplate headings", () => {
     assert.equal(template.headings.length, 5);
   });
 
+  test("adds no heading for a ## line inside a guidance comment", () => {
+    const text = changeSample("## Sources\n", "## Sources\n\n<!--\n## Example\n-->\n");
+    const { template, problems } = parseTemplate(text, SAMPLE_FILE);
+    assert.deepEqual(problems, []);
+    assert.equal(template.headings.length, 5);
+    assert.equal(template.headings.at(-1), "## Sources");
+  });
+
+  test("counts a ## line after a guidance comment closes", () => {
+    const text = changeSample("## Sources\n", "## Sources\n\n<!-- note -->\n## Appendix\n");
+    assert.match(onlyProblem(text), /the last two ## headings/);
+  });
+
   test("does not read a ## line in the frontmatter as a heading", () => {
     const text = changeSample("ids:\n", "## Appendix\nids:\n");
     const { template, problems } = parseTemplate(text, SAMPLE_FILE);
