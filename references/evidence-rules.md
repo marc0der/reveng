@@ -84,8 +84,12 @@ both claims as an open conflict and state the fact beside them.
   cites in a column of such links. One claim may carry several.
 - End the document with a `## Sources` section that defines every `id` once, one per line:
   `[id]: <path>#L<n>` or `[id]: <path>#L<n>-L<m>`.
-  - Write `<path>` relative to the document that cites it, with `/` as the separator.
-  - Write every space in it as `%20`, `(` as `%28` and `)` as `%29`. Encode no other character.
-  - Leave out the line anchor for images (including `.svg`), PDF files and office documents such
-    as `.pptx` or `.docx`. Require it for every other file.
+  - Write `<path>` relative to the canonical path of the document that cites it, even when you
+    write a draft elsewhere, with `/` as the separator.
+  - Write every space in it as `%20`, `(` as `%28`, `)` as `%29`, `#` as `%23` and `%` as `%25`.
+    Encode no other character.
+  - Write the line anchor for every file except one whose extension, compared without case, is
+    `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.tif`, `.tiff`, `.webp`, `.svg`, `.emf`, `.wmf`,
+    `.pdf`, `.doc`, `.docx`, `.ppt`, `.pptx`, `.xls`, `.xlsx`, `.odt`, `.odp`, `.ods`, `.vsd` or
+    `.vsdx`. Leave it out for those files.
 - A citation never carries a rank: the kind of the cited file gives it (section 3).
