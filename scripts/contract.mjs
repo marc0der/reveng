@@ -17,7 +17,7 @@ import { runManifestValidator } from "./lib/manifest-validator.mjs";
 import { loadMermaidParser } from "./lib/mermaid.mjs";
 import { selectFiles } from "./lib/select.mjs";
 import { isDirectory, isFile } from "./lib/stat.mjs";
-import { parseTemplate } from "./lib/template.mjs";
+import { ID_PREFIX, OPEN_CONFLICTS, SOURCES, parseTemplate } from "./lib/template.mjs";
 import { isMapping, isStringList } from "./lib/yaml.mjs";
 
 const MAXIMUM_LISTED_PROBLEMS = 100;
@@ -50,12 +50,11 @@ const NEWLINE_BYTE = 0x0a;
 const LINE_COUNT_CHUNK_BYTES = 1024 * 1024;
 const FRONTMATTER_FENCE = "---";
 const PLACEHOLDER_MARKER = /\{\{|\}\}|<!--/g;
-const OPEN_CONFLICTS_HEADING = "## Open conflicts";
-const SOURCES_HEADING = "## Sources";
 const NONE_FOUND = "None found.";
-const ID_MENTION = /(?<![A-Za-z0-9])([A-Z]{2,4})-(\d{3})(?![A-Za-z0-9])/g;
-const TABLE_ROW_ID = /^ {0,3}\|?[ \t]*([A-Z]{2,4})-(\d{3})[ \t]*(?:\||$)/;
-const HEADING_ID = /^ {0,3}###[ \t]+([A-Z]{2,4})-(\d{3}):/;
+const ID_FORM = `(${ID_PREFIX})-(\\d{3})`;
+const ID_MENTION = new RegExp(`(?<![A-Za-z0-9])${ID_FORM}(?![A-Za-z0-9])`, "g");
+const TABLE_ROW_ID = new RegExp(`^ {0,3}\\|?[ \\t]*${ID_FORM}[ \\t]*(?:\\||$)`);
+const HEADING_ID = new RegExp(`^ {0,3}###[ \\t]+${ID_FORM}:`);
 const DELIMITER_ROW = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const CITATION_USE = /\[[^[\]]+\]\[([^[\]]+)\]/g;
 const NOT_ESTABLISHED = "Not established";
@@ -535,7 +534,7 @@ function checkIds(lines, headings, template, prefixes, definitions) {
   return [
     ...checkDefinitions(definitions, sectionOfEachLine(lines, headings), template.ids),
     ...checkReferences(lines, definitions, prefixes),
-    ...checkConflictSections(sectionsNamed(lines, headings, OPEN_CONFLICTS_HEADING), template.conflictPrefix),
+    ...checkConflictSections(sectionsNamed(lines, headings, OPEN_CONFLICTS), template.conflictPrefix),
   ];
 }
 
@@ -586,14 +585,13 @@ function checkConflictCitations(conflictRows) {
 function sourceDefinitionIn(line) {
   const match = line.fence === undefined ? SOURCE_DEFINITION.exec(line.text) : null;
   if (match === null) return undefined;
-  const anchorStart = match[2].indexOf("#");
-  if (anchorStart === -1) return { id: match[1], line: line.number, path: match[2], anchor: undefined };
-  return {
-    id: match[1],
-    line: line.number,
-    path: match[2].slice(0, anchorStart),
-    anchor: match[2].slice(anchorStart + 1),
-  };
+  const [, id, target] = match;
+  const anchorStart = target.indexOf("#");
+  const path = anchorStart === -1 ? target : target.slice(0, anchorStart);
+  const anchor = anchorStart === -1 ? undefined : target.slice(anchorStart + 1);
+  const range = anchor === undefined ? null : LINE_ANCHOR.exec(anchor);
+  const lineRange = range === null ? undefined : { first: BigInt(range[1]), last: BigInt(range[2] ?? range[1]) };
+  return { id, line: line.number, path, anchor, lineRange };
 }
 
 function checkSourceLines(sources) {
@@ -603,7 +601,7 @@ function checkSourceLines(sources) {
     return content
       .filter((line) => sourceDefinitionIn(line) === undefined)
       .map((line) => {
-        const message = `this line of ${JSON.stringify(SOURCES_HEADING)} is no definition: write ${DEFINITION_FORM}, or only ${NONE_FOUND}`;
+        const message = `this line of ${JSON.stringify(SOURCES)} is no definition: write ${DEFINITION_FORM}, or only ${NONE_FOUND}`;
         return citationProblem(line.number, message);
       });
   });
@@ -620,20 +618,17 @@ function pathMessages({ id, path }) {
   return messages;
 }
 
-function anchorMessages({ id, path, anchor }) {
+function anchorMessages({ id, path, anchor, lineRange }) {
   const extension = extname(path).toLowerCase();
   if (EXTENSIONS_WITHOUT_ANCHOR.has(extension)) {
     return anchor === undefined ? [] : [`[${id}] cites a ${extension} file: leave out the line anchor`];
   }
   if (anchor === undefined) return [`[${id}] has no line anchor: write ${LINE_ANCHOR_FORM}`];
-  const range = LINE_ANCHOR.exec(anchor);
-  if (range === null) {
+  if (lineRange === undefined) {
     return [`[${id}] has the line anchor ${JSON.stringify(`#${anchor}`)}: write ${LINE_ANCHOR_FORM}, and a # in the path as %23`];
   }
-  if (BigInt(range[1]) === 0n) return [`[${id}] has the line anchor #${anchor}: lines start at L1`];
-  if (range[2] !== undefined && BigInt(range[1]) > BigInt(range[2])) {
-    return [`[${id}] has the line anchor #${anchor}: n must not be above m`];
-  }
+  if (lineRange.first === 0n) return [`[${id}] has the line anchor #${anchor}: lines start at L1`];
+  if (lineRange.first > lineRange.last) return [`[${id}] has the line anchor #${anchor}: n must not be above m`];
   return [];
 }
 
@@ -665,23 +660,19 @@ function lineCountOf(file) {
   }
 }
 
-function lastCitedLine(path, anchor) {
-  if (anchor === undefined || EXTENSIONS_WITHOUT_ANCHOR.has(extname(path).toLowerCase())) return undefined;
-  const range = LINE_ANCHOR.exec(anchor);
-  if (range === null) return undefined;
-  const first = BigInt(range[1]);
-  const last = BigInt(range[2] ?? range[1]);
-  return first === 0n || first > last ? undefined : last;
+function lastCitedLine(path, lineRange) {
+  if (lineRange === undefined || EXTENSIONS_WITHOUT_ANCHOR.has(extname(path).toLowerCase())) return undefined;
+  return lineRange.first === 0n || lineRange.first > lineRange.last ? undefined : lineRange.last;
 }
 
-function targetMessages({ id, path, anchor }, { workspace, baseDirectory, allowedFiles }) {
+function targetMessages({ id, path, lineRange }, { workspace, baseDirectory, allowedFiles }) {
   if (path === "") return [];
   const file = resolve(baseDirectory, decodePath(path));
   const shown = relative(workspace, file);
   const lineCount = lineCountOf(file);
   if (lineCount === undefined) return [`[${id}] cites ${shown}, which is not a readable file`];
   const messages = [];
-  const cited = lastCitedLine(path, anchor);
+  const cited = lastCitedLine(path, lineRange);
   if (cited !== undefined && cited > BigInt(lineCount)) {
     const lines = `${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
     messages.push(`[${id}] cites line ${cited} of ${shown}, which has ${lines}`);
@@ -712,7 +703,7 @@ function checkSourceDefinitions(definitions, usedIds, targets) {
 }
 
 function checkSources(lines, headings, targets) {
-  const sources = sectionsNamed(lines, headings, SOURCES_HEADING);
+  const sources = sectionsNamed(lines, headings, SOURCES);
   const definitions = sources.flatMap(({ body }) => body.flatMap((line) => sourceDefinitionIn(line) ?? []));
   const definitionLines = new Set(definitions.map(({ line }) => line));
   const uses = lines.filter(({ number }) => !definitionLines.has(number)).flatMap(citationUses);
@@ -721,7 +712,7 @@ function checkSources(lines, headings, targets) {
   const undefinedUses = uses
     .filter(({ id }) => !definedIds.has(id))
     .map(({ id, line }) => {
-      const message = `[${id}] is cited but not defined: define it in ${JSON.stringify(SOURCES_HEADING)}, or correct the citation`;
+      const message = `[${id}] is cited but not defined: define it in ${JSON.stringify(SOURCES)}, or correct the citation`;
       return citationProblem(line, message);
     });
   return [
@@ -732,7 +723,7 @@ function checkSources(lines, headings, targets) {
 }
 
 function checkCitations(lines, headings, definitions, targets) {
-  const conflictRows = sectionsNamed(lines, headings, OPEN_CONFLICTS_HEADING).flatMap(({ heading, body }) =>
+  const conflictRows = sectionsNamed(lines, headings, OPEN_CONFLICTS).flatMap(({ heading, body }) =>
     tableBodyRows(body).map((row) => ({ heading, row })),
   );
   const conflictRowLines = new Set(conflictRows.map(({ row }) => row.number));

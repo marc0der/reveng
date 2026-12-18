@@ -5,9 +5,10 @@ const FRONTMATTER_FENCE = "---";
 const REQUIRED_KEYS = ["document", "ids"];
 const ENTRY_KEYS = ["section", "diagram", "conflicts"];
 const BOOLEAN_KEYS = ["diagram", "conflicts"];
-const PREFIX_FORM = /^[A-Z]{2,4}$/;
-const OPEN_CONFLICTS = "## Open conflicts";
-const SOURCES = "## Sources";
+export const ID_PREFIX = "[A-Z]{2,4}";
+const PREFIX_FORM = new RegExp(`^${ID_PREFIX}$`);
+export const OPEN_CONFLICTS = "## Open conflicts";
+export const SOURCES = "## Sources";
 const CLOSING_HEADINGS = [OPEN_CONFLICTS, SOURCES];
 
 function splitFrontmatter(lines) {
