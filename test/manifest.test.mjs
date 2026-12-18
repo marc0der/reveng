@@ -1854,6 +1854,11 @@ function couldSelect(entry, outputKey, field = PATHS_FIELD) {
   return { field, message };
 }
 
+function couldSelectAttempt(entry, field = PATHS_FIELD) {
+  const message = `${entry} could select an attempt that reveng writes beside outputs.prd`;
+  return { field, message };
+}
+
 function overlapOutput(entries, outputs, files = { "docs/a.md": "x" }) {
   return manifestOutput(files, { ...evidencePaths(...entries), ...outputsWith(outputs) });
 }
@@ -2019,7 +2024,7 @@ describe("manifest evidence entries that could select outputs", () => {
     for (const [name, entry, files] of COULD_SELECT_ATTEMPTS) {
       test(`reports an entry that is ${name}`, () => {
         const output = overlapOutput([entry], PRD_IN_REVENG, files);
-        assert.deepEqual(output.errors, [couldSelect(entry, "prd")]);
+        assert.deepEqual(output.errors, [couldSelectAttempt(entry)]);
         assert.equal(output.valid, false);
       });
     }
@@ -2051,7 +2056,7 @@ describe("manifest evidence entries that could select outputs", () => {
     test("takes the attempts directory from the directory of the prd file", () => {
       const outputs = { ...HIDDEN_OUTPUTS, prd: "docs/product.md" };
       const reported = overlapOutput(["docs/.attempts/"], outputs, { "docs/.attempts/a.md": "x" });
-      assert.deepEqual(reported.errors, [couldSelect("docs/.attempts/", "prd")]);
+      assert.deepEqual(reported.errors, [couldSelectAttempt("docs/.attempts/")]);
       const accepted = overlapOutput(["reveng/.attempts/"], outputs, ATTEMPT);
       assert.deepEqual(accepted.errors, []);
     });
@@ -2059,14 +2064,14 @@ describe("manifest evidence entries that could select outputs", () => {
     test("takes the attempts directory at the workspace root for a prd file there", () => {
       const outputs = { ...HIDDEN_OUTPUTS, prd: "PRD.md" };
       const output = overlapOutput([".attempts/"], outputs, { ".attempts/a.md": "x" });
-      assert.deepEqual(output.errors, [couldSelect(".attempts/", "prd")]);
+      assert.deepEqual(output.errors, [couldSelectAttempt(".attempts/")]);
     });
 
     test("takes the attempts directory below a dot directory of the prd file", () => {
       const outputs = { ...HIDDEN_OUTPUTS, prd: ".reveng/PRD.md" };
       const entry = ".reveng/.attempts/*.md";
       const output = overlapOutput([entry], outputs, { ".reveng/.attempts/a.md": "x" });
-      assert.deepEqual(output.errors, [couldSelect(entry, "prd")]);
+      assert.deepEqual(output.errors, [couldSelectAttempt(entry)]);
     });
 
     test("reports an attempts entry under the field of its own list", () => {
@@ -2074,8 +2079,14 @@ describe("manifest evidence entries that could select outputs", () => {
       const files = { "docs/a.md": "x", ...ATTEMPT };
       const output = manifestOutput(files, { evidence, ...outputsWith(PRD_IN_REVENG) });
       assert.deepEqual(output.errors, [
-        couldSelect("reveng/.attempts/", "prd", "evidence.documentation.prepared"),
+        couldSelectAttempt("reveng/.attempts/", "evidence.documentation.prepared"),
       ]);
+    });
+
+    test("reports an entry that could select the prd file and its attempts as the prd file", () => {
+      const files = { "reveng/PRD.md": "x", ...ATTEMPT };
+      const output = overlapOutput(["reveng/"], PRD_IN_REVENG, files);
+      assert.deepEqual(output.errors, [couldSelect("reveng/", "prd")]);
     });
 
     test("does not judge the attempts directory of a prd output that lacks its .md ending", () => {

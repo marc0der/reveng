@@ -221,12 +221,22 @@ function entryPatterns(entry, workspace) {
   return isGlob(segments) ? [segments] : [segments, [...segments, DIRECTORY_WILDCARD]];
 }
 
+function outputOverlapMessage(entry, outputKey) {
+  return `${entry} could select a file that reveng writes to outputs.${outputKey}`;
+}
+
+function attemptOverlapMessage(entry, outputKey) {
+  return `${entry} could select an attempt that reveng writes beside outputs.${outputKey}`;
+}
+
 function outputPlaces(key, segments) {
-  if (key !== FILE_OUTPUT_KEY) return [{ segments, couldSelect: couldMatchBelow }];
+  if (key !== FILE_OUTPUT_KEY) {
+    return [{ segments, couldSelect: couldMatchBelow, message: outputOverlapMessage }];
+  }
   const attemptsSegments = [...segments.slice(0, -1), ATTEMPTS_DIRECTORY];
   return [
-    { segments, couldSelect: matchSegments },
-    { segments: attemptsSegments, couldSelect: couldMatchBelow },
+    { segments, couldSelect: matchSegments, message: outputOverlapMessage },
+    { segments: attemptsSegments, couldSelect: couldMatchBelow, message: attemptOverlapMessage },
   ];
 }
 
@@ -240,14 +250,10 @@ function judgedOutputs(outputs, workspace) {
   });
 }
 
-function couldSelectOutput(patterns, { places }) {
-  return places.some(({ segments, couldSelect }) =>
+function firstSelectablePlace(patterns, { places }) {
+  return places.find(({ segments, couldSelect }) =>
     patterns.some((pattern) => couldSelect(pattern, segments)),
   );
-}
-
-function outputOverlapMessage(entry, outputKey) {
-  return `${entry} could select a file that reveng writes to outputs.${outputKey}`;
 }
 
 function checkOutputOverlaps(manifest, workspace) {
@@ -255,9 +261,10 @@ function checkOutputOverlaps(manifest, workspace) {
   return entryLists(manifest.evidence).flatMap(({ field, entries }) =>
     entries.flatMap((entry) => {
       const patterns = entryPatterns(entry, workspace);
-      return outputs
-        .filter((output) => couldSelectOutput(patterns, output))
-        .map(({ key }) => problem(field, outputOverlapMessage(entry, key)));
+      return outputs.flatMap((output) => {
+        const place = firstSelectablePlace(patterns, output);
+        return place === undefined ? [] : [problem(field, place.message(entry, output.key))];
+      });
     }),
   );
 }
