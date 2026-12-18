@@ -53,16 +53,16 @@ describe("scanLines fenced blocks", () => {
       lines.map((line) => line.fence),
       [
         undefined,
-        { info: "mermaid", line: 2 },
-        { info: "mermaid", line: 2 },
-        { info: "mermaid", line: 2 },
+        { info: "mermaid", line: 2, closingLine: 4 },
+        { info: "mermaid", line: 2, closingLine: 4 },
+        { info: "mermaid", line: 2, closingLine: 4 },
         undefined,
       ],
     );
   });
 
   test("gives a fence without an info string the info string \"\"", () => {
-    assert.deepEqual(scan("```\nx\n```")[1].fence, { info: "", line: 1 });
+    assert.deepEqual(scan("```\nx\n```")[1].fence, { info: "", line: 1, closingLine: 3 });
   });
 
   test("trims the info string and keeps a word after the first", () => {
@@ -71,7 +71,7 @@ describe("scanLines fenced blocks", () => {
   });
 
   test("marks a tilde fence", () => {
-    assert.deepEqual(scan("~~~text\nx\n~~~")[1].fence, { info: "text", line: 1 });
+    assert.deepEqual(scan("~~~text\nx\n~~~")[1].fence, { info: "text", line: 1, closingLine: 3 });
   });
 
   test("gives two blocks in a row each its own opening line", () => {
@@ -79,12 +79,12 @@ describe("scanLines fenced blocks", () => {
     assert.deepEqual(
       lines.map((line) => line.fence),
       [
-        { info: "a", line: 1 },
-        { info: "a", line: 1 },
-        { info: "a", line: 1 },
-        { info: "b", line: 4 },
-        { info: "b", line: 4 },
-        { info: "b", line: 4 },
+        { info: "a", line: 1, closingLine: 3 },
+        { info: "a", line: 1, closingLine: 3 },
+        { info: "a", line: 1, closingLine: 3 },
+        { info: "b", line: 4, closingLine: 6 },
+        { info: "b", line: 4, closingLine: 6 },
+        { info: "b", line: 4, closingLine: 6 },
       ],
     );
   });
@@ -92,6 +92,7 @@ describe("scanLines fenced blocks", () => {
   test("keeps a fence open to the end of the text when nothing closes it", () => {
     const lines = scan("```mermaid\nx\ny");
     assert.ok(lines.every((line) => line.fence?.line === 1));
+    assert.equal(lines[0].fence.closingLine, undefined);
   });
 
   test("keeps a fence open past a shorter fence line", () => {
@@ -110,6 +111,80 @@ describe("scanLines fenced blocks", () => {
       lines.map((line) => line.prose),
       ["", "", ""],
     );
+  });
+});
+
+describe("scanLines fenced blocks in list items", () => {
+  function fenceLinesOf(text) {
+    return scan(text).map((line) => line.fence?.line);
+  }
+
+  test("reads a fence four spaces below a - item as a fenced block", () => {
+    assert.deepEqual(fenceLinesOf("- a\n\n    ```mermaid\n    x\n    ```\nb"), [
+      undefined,
+      undefined,
+      3,
+      3,
+      3,
+      undefined,
+    ]);
+  });
+
+  test("reads a fence at the content column of an item without a blank line before it", () => {
+    assert.deepEqual(fenceLinesOf("- a\n  ```\n  x\n  ```"), [undefined, 2, 2, 2]);
+  });
+
+  test("reads a fence at the content column of an ordered item", () => {
+    assert.deepEqual(fenceLinesOf("10. a\n\n       ```\n       x\n       ```"), [undefined, undefined, 3, 3, 3]);
+  });
+
+  test("reads no fence indented four spaces past the content column of the item", () => {
+    assert.deepEqual(fenceLinesOf("- a\n\n      ```\n      x"), [undefined, undefined, undefined, undefined]);
+  });
+
+  test("reads a fence below a nested item at the content column of the inner item", () => {
+    assert.deepEqual(fenceLinesOf("- a\n  - b\n\n      ```\n      x\n      ```"), [
+      undefined,
+      undefined,
+      undefined,
+      4,
+      4,
+      4,
+    ]);
+  });
+
+  test("gives an item that a marker and five spaces open the content column after one space", () => {
+    assert.deepEqual(fenceLinesOf("-      a\n\n     ```\n     x"), [undefined, undefined, 3, 3]);
+  });
+
+  test("gives an item that starts blank the content column after one space", () => {
+    assert.deepEqual(fenceLinesOf("-   \n      ```\n      x"), [undefined, undefined, undefined]);
+  });
+
+  test("opens no item at a marker indented four spaces past the content column", () => {
+    assert.deepEqual(fenceLinesOf("    - a\n\n      ```\n      x"), [undefined, undefined, undefined, undefined]);
+  });
+
+  test("closes the item at a line indented less than its content column", () => {
+    assert.deepEqual(fenceLinesOf("- a\nb\n    ```\n    x"), [undefined, undefined, undefined, undefined]);
+  });
+
+  test("ends the fenced block where its item ends", () => {
+    const lines = scan("- a\n  ```mermaid\n  x\nb\n```\ny");
+    assert.deepEqual(
+      lines.map((line) => line.fence?.line),
+      [undefined, 2, 2, undefined, 5, 5],
+    );
+    assert.equal(lines[1].fence.closingLine, undefined);
+  });
+
+  test("keeps a fence line four spaces past the content column as content", () => {
+    const lines = scan("- a\n  ```\n      ```\n  ```");
+    assert.deepEqual(
+      lines.map((line) => line.fence?.line),
+      [undefined, 2, 2, 2],
+    );
+    assert.equal(lines[1].fence.closingLine, 4);
   });
 });
 
@@ -263,6 +338,20 @@ describe("fencedBlocks", () => {
     assert.deepEqual(blocksOf("````mermaid\nx\n```"), [
       { info: "mermaid", line: 1, content: ["x", "```"] },
     ]);
+  });
+
+  test("removes the indent of the opening fence from each content line of a list item block", () => {
+    assert.deepEqual(blocksOf("- a\n\n    ```mermaid\n    flowchart LR\n      A --> B\n  x\n    ```"), [
+      { info: "mermaid", line: 3, content: ["flowchart LR", "  A --> B", "x"] },
+    ]);
+  });
+
+  test("removes up to three spaces of indent from the content of an indented fence", () => {
+    assert.deepEqual(blocksOf("   ```\n     x\n y\n   ```"), [{ info: "", line: 1, content: ["  x", "y"] }]);
+  });
+
+  test("keeps every content line of a block that its list item ends", () => {
+    assert.deepEqual(blocksOf("- a\n  ```mermaid\n  x\nb"), [{ info: "mermaid", line: 2, content: ["x"] }]);
   });
 
   test("gives each content line its number and its empty prose", () => {

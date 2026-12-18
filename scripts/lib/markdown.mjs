@@ -1,5 +1,9 @@
-const FENCE_OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSING = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const FENCE_OPENING = /^(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSING = /^(`{3,}|~{3,})[ \t]*$/;
+const MAXIMUM_BLOCK_INDENT = 3;
+const LIST_ITEM_MARKER = /^([-+*]|\d{1,9}[.)])( +)/;
+const MAXIMUM_MARKER_SPACES = 4;
+const LEADING_SPACES = /^ */;
 const SECOND_LEVEL_HEADING = /^##[ \t]+\S/;
 export const TABLE_ROW = /^ {0,3}\|/;
 const BLANK_LINE = /^[ \t]*$/;
@@ -8,13 +12,40 @@ const LIST_ITEM_OR_BLOCK_QUOTE = /^ {0,3}(?:>|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/
 const BACKTICK_RUN = /`+/y;
 const BACKTICK_RUNS = /`+/g;
 
-function opensFence(match) {
-  return match !== null && !(match[1][0] === "`" && match[2].includes("`"));
+function indentOf(text) {
+  return LEADING_SPACES.exec(text)[0].length;
 }
 
-function closesFence(line, marker) {
-  const match = FENCE_CLOSING.exec(line);
-  return match !== null && match[1][0] === marker[0] && match[1].length >= marker.length;
+function fenceLine(text, containerColumn, pattern) {
+  const indent = indentOf(text);
+  if (indent < containerColumn || indent - containerColumn > MAXIMUM_BLOCK_INDENT) return null;
+  const match = pattern.exec(text.slice(indent));
+  return match === null ? null : { marker: match[1], info: match[2] };
+}
+
+function openingFence(text, containerColumn) {
+  const opening = fenceLine(text, containerColumn, FENCE_OPENING);
+  if (opening === null || (opening.marker[0] === "`" && opening.info.includes("`"))) return null;
+  return opening;
+}
+
+function closesFence(text, openFence) {
+  const closing = fenceLine(text, openFence.containerColumn, FENCE_CLOSING);
+  return (
+    closing !== null &&
+    closing.marker[0] === openFence.marker[0] &&
+    closing.marker.length >= openFence.marker.length
+  );
+}
+
+function listItemContentColumn(text, containerColumn) {
+  const indent = indentOf(text);
+  if (indent - containerColumn > MAXIMUM_BLOCK_INDENT) return undefined;
+  const match = LIST_ITEM_MARKER.exec(text.slice(indent));
+  if (match === null) return undefined;
+  const startsBlank = BLANK_LINE.test(text.slice(indent + match[0].length));
+  const spaces = startsBlank || match[2].length > MAXIMUM_MARKER_SPACES ? 1 : match[2].length;
+  return indent + match[1].length + spaces;
 }
 
 function backtickRunLengthAt(text, index) {
@@ -74,51 +105,66 @@ function scanParagraph(paragraph) {
 
 export function scanLines(lines) {
   const scanned = [];
+  const listItemColumns = [];
   let paragraph = [];
-  let marker;
-  let fence;
+  let openFence;
+  const containerColumn = () => listItemColumns.at(-1) ?? 0;
   const endParagraph = () => {
     scanned.push(...scanParagraph(paragraph));
     paragraph = [];
   };
   lines.forEach((text, index) => {
     const number = index + 1;
-    if (marker !== undefined) {
-      scanned.push({ number, text, fence, prose: "" });
-      if (closesFence(text, marker)) marker = undefined;
-      return;
+    const blank = BLANK_LINE.test(text);
+    if (openFence !== undefined) {
+      if (blank || indentOf(text) >= openFence.containerColumn) {
+        scanned.push({ number, text, fence: openFence.fence, prose: "" });
+        if (closesFence(text, openFence)) {
+          openFence.fence.closingLine = number;
+          openFence = undefined;
+        }
+        return;
+      }
+      openFence = undefined;
     }
-    const opening = FENCE_OPENING.exec(text);
-    if (opensFence(opening)) {
+    if (!blank) {
+      while (listItemColumns.length > 0 && indentOf(text) < containerColumn()) listItemColumns.pop();
+    }
+    const opening = openingFence(text, containerColumn());
+    if (opening !== null) {
       endParagraph();
-      marker = opening[1];
-      fence = { info: opening[2].trim(), line: number };
+      const fence = { info: opening.info.trim(), line: number };
+      openFence = { marker: opening.marker, containerColumn: containerColumn(), fence };
       scanned.push({ number, text, fence, prose: "" });
       return;
     }
+    const contentColumn = listItemContentColumn(text, containerColumn());
+    if (contentColumn !== undefined) listItemColumns.push(contentColumn);
     if (startsParagraph(text)) endParagraph();
     paragraph.push({ number, text });
-    if (BLANK_LINE.test(text) || isSingleLineBlock(text)) endParagraph();
+    if (blank || isSingleLineBlock(text)) endParagraph();
   });
   endParagraph();
   return scanned;
 }
 
+function withoutIndent(text, indent) {
+  return text.slice(Math.min(indent, indentOf(text)));
+}
+
 export function fencedBlocks(scannedLines) {
   const blocks = [];
   for (const line of scannedLines) {
-    if (line.fence === undefined) continue;
-    if (line.number === line.fence.line) {
-      const marker = FENCE_OPENING.exec(line.text)[1];
-      blocks.push({ info: line.fence.info, line: line.number, marker, inside: [] });
+    const { fence } = line;
+    if (fence === undefined || line.number === fence.closingLine) continue;
+    if (line.number === fence.line) {
+      blocks.push({ info: fence.info, line: line.number, indent: indentOf(line.text), content: [] });
     } else {
-      blocks.at(-1).inside.push(line);
+      const block = blocks.at(-1);
+      block.content.push({ ...line, text: withoutIndent(line.text, block.indent) });
     }
   }
-  return blocks.map(({ info, line, marker, inside }) => {
-    const closed = inside.length > 0 && closesFence(inside.at(-1).text, marker);
-    return { info, line, content: closed ? inside.slice(0, -1) : inside };
-  });
+  return blocks.map(({ info, line, content }) => ({ info, line, content }));
 }
 
 export function secondLevelHeadings(scannedLines) {

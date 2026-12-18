@@ -2751,6 +2751,18 @@ describe("contract script mermaid check", () => {
       assert.deepEqual(checksAndLines(runText(text)), [`mermaid:${lineNumberOf(text, "~~~mermaid")}`]);
     });
 
+    test("reports a broken block four spaces below a list item at the line of its fence", () => {
+      const listed = `- The approval flow:\n\n    ${FENCE}\n    ${BROKEN_FLOWCHART.replaceAll("\n", "\n    ")}\n    \`\`\``;
+      const text = changeValid(VALID_DIAGRAM, `${VALID_DIAGRAM}\n\n${listed}`);
+      assert.deepEqual(checksAndLines(runText(text)), [`mermaid:${lineNumberOf(text, `    ${FENCE}`)}`]);
+    });
+
+    test("accepts a valid block four spaces below a list item", () => {
+      const listed = `- The approval flow:\n\n    ${VALID_DIAGRAM.replaceAll("\n", "\n    ")}`;
+      const text = changeValid(VALID_DIAGRAM, `${VALID_DIAGRAM}\n\n${listed}`);
+      assert.deepEqual(problemsOf(runText(text)), []);
+    });
+
     test("does not parse a block with another info string", () => {
       const text = changeValid(VALID_DIAGRAM, `${VALID_DIAGRAM}\n\n\`\`\`text\n${BROKEN_FLOWCHART}\n\`\`\``);
       assert.deepEqual(problemsOf(runText(text)), []);
