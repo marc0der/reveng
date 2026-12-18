@@ -3,14 +3,10 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseTemplate } from "../../scripts/lib/template.mjs";
 import { createFakePi } from "./fake-pi.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { compileWorkflow } from "./workflow.mjs";
-
-function listFiles(dir, pick) {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter(pick).sort();
-}
 
 function listFilesRecursive(root, dir, pick) {
   const path = join(root, dir);
@@ -144,9 +140,8 @@ function importedPackages(source) {
 }
 
 function checkScripts(root, dependencies) {
-  return listFiles(join(root, "scripts"), (entry) => SCRIPT_FILE.test(entry)).flatMap((entry) => {
-    const file = `scripts/${entry}`;
-    if (!entry.endsWith(".mjs")) return [`${file}: is not an .mjs ES module`];
+  return listFilesRecursive(root, "scripts", (name) => SCRIPT_FILE.test(name)).flatMap((file) => {
+    if (!file.endsWith(".mjs")) return [`${file}: is not an .mjs ES module`];
     const { status } = spawnSync(process.execPath, ["--check", join(root, file)]);
     if (status !== 0) return [`${file}: does not parse as an ES module`];
     return importedPackages(readFileSync(join(root, file), "utf8"))
@@ -243,6 +238,15 @@ const EVIDENCE_RULES_HEADINGS = [
   "## 5. Conflicts",
   "## 6. Citations",
 ];
+const OUTPUT_RULES = "references/output-rules.md";
+const OUTPUT_RULES_HEADINGS = [
+  "## 1. Template",
+  "## 2. IDs",
+  "## 3. Citations",
+  "## 4. Open conflicts",
+  "## 5. Diagrams",
+  "## 6. Corrections",
+];
 const RANKING_HEADING = "## 3. Ranking";
 const RANKED_KINDS = [
   "screenshots",
@@ -261,13 +265,22 @@ function rankingLines(lines) {
   return end === -1 ? rest : rest.slice(0, end);
 }
 
+function readRulesLines(root, file) {
+  const path = join(root, file);
+  if (!existsSync(path)) return undefined;
+  return readFileSync(path, "utf8").split("\n").map((line) => line.trimEnd());
+}
+
+function missingHeadingProblems(file, lines, headings) {
+  return headings
+    .filter((heading) => !lines.includes(heading))
+    .map((heading) => `${file}: no heading ${heading}`);
+}
+
 function checkEvidenceRules(root) {
-  const path = join(root, EVIDENCE_RULES);
-  if (!existsSync(path)) return [`${EVIDENCE_RULES}: missing`];
-  const lines = readFileSync(path, "utf8").split("\n").map((line) => line.trimEnd());
-  const missingHeadings = EVIDENCE_RULES_HEADINGS.filter((heading) => !lines.includes(heading)).map(
-    (heading) => `${EVIDENCE_RULES}: no heading ${heading}`,
-  );
+  const lines = readRulesLines(root, EVIDENCE_RULES);
+  if (lines === undefined) return [`${EVIDENCE_RULES}: missing`];
+  const missingHeadings = missingHeadingProblems(EVIDENCE_RULES, lines, EVIDENCE_RULES_HEADINGS);
   const ranking = rankingLines(lines)?.join("\n");
   const unrankedKinds =
     ranking === undefined
@@ -276,6 +289,41 @@ function checkEvidenceRules(root) {
           (kind) => `${EVIDENCE_RULES}: ranking does not name ${kind}`,
         );
   return [...missingHeadings, ...unrankedKinds];
+}
+
+function checkOutputRules(root) {
+  const lines = readRulesLines(root, OUTPUT_RULES);
+  if (lines === undefined) return [`${OUTPUT_RULES}: missing`];
+  return missingHeadingProblems(OUTPUT_RULES, lines, OUTPUT_RULES_HEADINGS);
+}
+
+const TEMPLATES = "templates";
+const TEMPLATES_README = `${TEMPLATES}/README.md`;
+
+function isTemplateFile(file) {
+  return dirname(file) === TEMPLATES && file.endsWith(".md");
+}
+
+function checkTemplates(root) {
+  const files = listFilesRecursive(root, TEMPLATES, () => true).filter((file) => file !== TEMPLATES_README);
+  const firstDeclarer = new Map();
+  const failures = [];
+  for (const file of files) {
+    if (!isTemplateFile(file)) {
+      failures.push(`${file}: neither README.md nor a template`);
+      continue;
+    }
+    const { template, problems } = parseTemplate(readFileSync(join(root, file), "utf8"), basename(file));
+    failures.push(...problems.map((problem) => `${file}: ${problem}`));
+    for (const prefix of Object.keys(template.ids)) {
+      if (firstDeclarer.has(prefix)) {
+        failures.push(`${file}: prefix ${prefix} is also declared by ${firstDeclarer.get(prefix)}`);
+      } else {
+        firstDeclarer.set(prefix, file);
+      }
+    }
+  }
+  return failures;
 }
 
 export function checkPackage(root) {
@@ -289,5 +337,7 @@ export function checkPackage(root) {
     ...checkExtensionImports(root, dependencies),
     ...checkWorkflowReferences(root),
     ...checkEvidenceRules(root),
+    ...checkOutputRules(root),
+    ...checkTemplates(root),
   ];
 }

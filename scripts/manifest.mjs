@@ -1,6 +1,17 @@
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { parseDocument } from "yaml";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  couldMatchBelow,
+  DIRECTORY_WILDCARD,
+  isEmptyEntry,
+  isGlob,
+  matchSegments,
+  patternSegmentsOf,
+  selectFiles,
+  walkStart,
+} from "./lib/select.mjs";
+import { isFile } from "./lib/stat.mjs";
+import { isMapping, isStringList, readYamlMapping } from "./lib/yaml.mjs";
 
 const DEFAULT_MANIFEST = "reveng.yaml";
 const TOP_LEVEL_KEYS = ["version", "focus", "standards", "evidence", "lenses", "outputs"];
@@ -19,9 +30,8 @@ const LENS_NAMES = ["domain", "interaction", "application", "database"];
 const OUTPUT_ENDINGS = { analyses: "/", prd: ".md", features: "/" };
 const OUTPUT_KEYS = Object.keys(OUTPUT_ENDINGS);
 const FILE_OUTPUT_KEY = "prd";
+const ATTEMPTS_DIRECTORY = ".attempts";
 const SUPPORTED_VERSION = 1;
-const GLOB_CHARACTER = /[*?]/;
-const DIRECTORY_WILDCARD = "**";
 
 function problem(field, message) {
   return { field, message };
@@ -29,18 +39,6 @@ function problem(field, message) {
 
 function fieldPath(parent, key) {
   return parent === "" ? key : `${parent}.${key}`;
-}
-
-function isMapping(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isStringList(value) {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
-
-function yamlProblem(field, error) {
-  return problem(field, `invalid YAML: ${error.message.split("\n")[0].replace(/:$/, "")}`);
 }
 
 function readManifest(path, field) {
@@ -51,17 +49,11 @@ function readManifest(path, field) {
     const message = error.code === "ENOENT" ? "the file does not exist" : error.message;
     return { errors: [problem(field, message)] };
   }
-  const document = parseDocument(source);
-  if (document.errors.length > 0) {
-    return { errors: document.errors.map((error) => yamlProblem(field, error)) };
+  const { mapping: manifest, yamlErrors } = readYamlMapping(source);
+  if (yamlErrors.length > 0) {
+    return { errors: yamlErrors.map((message) => problem(field, `invalid YAML: ${message}`)) };
   }
-  let manifest;
-  try {
-    manifest = document.toJS();
-  } catch (error) {
-    return { errors: [yamlProblem(field, error)] };
-  }
-  if (!isMapping(manifest)) {
+  if (manifest === undefined) {
     return { errors: [problem(field, "the document is not a mapping")] };
   }
   return { manifest, errors: [] };
@@ -122,127 +114,6 @@ function checkEvidence(evidence) {
       ? checkKind(kind, evidence[kind])
       : [problem(`evidence.${kind}`, "unknown kind")],
   );
-}
-
-function isDotName(name) {
-  return name.startsWith(".");
-}
-
-function isVisibleName(name) {
-  return !isDotName(name);
-}
-
-function filesAt(path, { entersName = isVisibleName, visitedPaths, ancestorRealPaths = [] } = {}) {
-  try {
-    const realPath = realpathSync(path);
-    if (visitedPaths?.has(realPath) || ancestorRealPaths.includes(realPath)) return [];
-    visitedPaths?.add(realPath);
-    if (statSync(realPath).isFile()) return [path];
-    const walkBelow = {
-      entersName,
-      visitedPaths,
-      ancestorRealPaths: [...ancestorRealPaths, realPath],
-    };
-    return readdirSync(realPath)
-      .filter(entersName)
-      .flatMap((name) => filesAt(join(path, name), walkBelow));
-  } catch {
-    return [];
-  }
-}
-
-const segmentMatchers = new Map();
-
-function segmentMatcher(patternSegment) {
-  if (!segmentMatchers.has(patternSegment)) {
-    const source = [...patternSegment]
-      .map((character) => {
-        if (character === "*") return ".*";
-        if (character === "?") return ".";
-        return character.replace(/[\\^$.|+()[\]{}]/, "\\$&");
-      })
-      .join("");
-    segmentMatchers.set(patternSegment, new RegExp(`^${source}$`, "su"));
-  }
-  return segmentMatchers.get(patternSegment);
-}
-
-function matchesName(patternSegment, name) {
-  if (isDotName(name) && GLOB_CHARACTER.test(patternSegment[0])) return false;
-  return segmentMatcher(patternSegment).test(name);
-}
-
-function matchSegments(patternSegments, pathSegments) {
-  if (patternSegments.length === 0) return pathSegments.length === 0;
-  const [head, ...rest] = patternSegments;
-  if (head !== DIRECTORY_WILDCARD) {
-    return (
-      pathSegments.length > 0 &&
-      matchesName(head, pathSegments[0]) &&
-      matchSegments(rest, pathSegments.slice(1))
-    );
-  }
-  if (rest.length === 0) return pathSegments.length > 0 && pathSegments.every(isVisibleName);
-  for (let skipped = 0; skipped < pathSegments.length; skipped += 1) {
-    if (matchSegments(rest, pathSegments.slice(skipped))) return true;
-    if (isDotName(pathSegments[skipped])) return false;
-  }
-  return false;
-}
-
-function couldMatchBelow(patternSegments, directorySegments) {
-  if (directorySegments.length === 0) return patternSegments.length > 0;
-  if (patternSegments.length === 0) return false;
-  const [head, ...rest] = patternSegments;
-  if (head !== DIRECTORY_WILDCARD) {
-    return (
-      matchesName(head, directorySegments[0]) &&
-      couldMatchBelow(rest, directorySegments.slice(1))
-    );
-  }
-  if (rest.length === 0) return directorySegments.every(isVisibleName);
-  const firstDotIndex = directorySegments.findIndex(isDotName);
-  const reach = firstDotIndex === -1 ? directorySegments.length : firstDotIndex;
-  for (let skipped = 0; skipped <= reach; skipped += 1) {
-    if (couldMatchBelow(rest, directorySegments.slice(skipped))) return true;
-  }
-  return false;
-}
-
-function isEmptyEntry(entry) {
-  return entry.replace(/\/$/, "") === "";
-}
-
-function patternSegmentsOf(entry) {
-  const normalised = posix.normalize(entry.replace(/\/$/, ""));
-  return normalised === "." ? [] : normalised.split("/");
-}
-
-function isGlob(patternSegments) {
-  return patternSegments.some((segment) => GLOB_CHARACTER.test(segment));
-}
-
-function walkStart(workspace, patternSegments) {
-  const wildcardIndex = patternSegments.findIndex((segment) => GLOB_CHARACTER.test(segment));
-  const literalSegments =
-    wildcardIndex === -1 ? patternSegments : patternSegments.slice(0, wildcardIndex);
-  return join(workspace, ...literalSegments);
-}
-
-function selectGlobbedFiles(workspace, patternSegments) {
-  const entersName = (name) =>
-    isVisibleName(name) || patternSegments.some((segment) => matchesName(segment, name));
-  return filesAt(walkStart(workspace, patternSegments), { entersName }).filter((path) =>
-    matchSegments(patternSegments, relative(workspace, path).split(sep)),
-  );
-}
-
-function selectFiles(workspace, entry) {
-  if (isEmptyEntry(entry)) return [];
-  const patternSegments = patternSegmentsOf(entry);
-  return isGlob(patternSegments)
-    ? selectGlobbedFiles(workspace, patternSegments)
-    : filesAt(walkStart(workspace, patternSegments), { visitedPaths: new Set() });
 }
 
 function isInside(root, path) {
@@ -309,14 +180,6 @@ function checkSelections(evidence, workspace, realRoot) {
   );
 }
 
-function isExistingFile(path) {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
 function placedEntries(manifest) {
   const standards = isStringList(manifest.standards)
     ? manifest.standards.map((entry) => ({ field: "standards", entry, mustBeFile: true }))
@@ -334,7 +197,7 @@ function placementMessage({ entry, mustBeFile }, workspace, realRoot) {
   const path = join(workspace, entry);
   const message = containmentMessage(entry, path, realRoot);
   if (message !== undefined || !mustBeFile) return message;
-  return isExistingFile(path) ? undefined : `${entry} is not an existing file`;
+  return isFile(path) ? undefined : `${entry} is not an existing file`;
 }
 
 function checkPlacements(manifest, workspace, realRoot) {
@@ -358,23 +221,39 @@ function entryPatterns(entry, workspace) {
   return isGlob(segments) ? [segments] : [segments, [...segments, DIRECTORY_WILDCARD]];
 }
 
+function outputOverlapMessage(entry, outputKey) {
+  return `${entry} could select a file that reveng writes to outputs.${outputKey}`;
+}
+
+function attemptOverlapMessage(entry, outputKey) {
+  return `${entry} could select an attempt that reveng writes beside outputs.${outputKey}`;
+}
+
+function outputPlaces(key, segments) {
+  if (key !== FILE_OUTPUT_KEY) {
+    return [{ segments, couldSelect: couldMatchBelow, message: outputOverlapMessage }];
+  }
+  const attemptsSegments = [...segments.slice(0, -1), ATTEMPTS_DIRECTORY];
+  return [
+    { segments, couldSelect: matchSegments, message: outputOverlapMessage },
+    { segments: attemptsSegments, couldSelect: couldMatchBelow, message: attemptOverlapMessage },
+  ];
+}
+
 function judgedOutputs(outputs, workspace) {
   if (!isMapping(outputs)) return [];
   return OUTPUT_KEYS.flatMap((key) => {
     const value = outputs[key];
     const wellShaped = typeof value === "string" && value.endsWith(OUTPUT_ENDINGS[key]);
     const segments = wellShaped ? workspaceSegments(value, workspace) : undefined;
-    return segments === undefined ? [] : [{ key, segments }];
+    return segments === undefined ? [] : [{ key, places: outputPlaces(key, segments) }];
   });
 }
 
-function couldSelectOutput(patterns, { key, segments }) {
-  const couldSelect = key === FILE_OUTPUT_KEY ? matchSegments : couldMatchBelow;
-  return patterns.some((pattern) => couldSelect(pattern, segments));
-}
-
-function outputOverlapMessage(entry, outputKey) {
-  return `${entry} could select a file that reveng writes to outputs.${outputKey}`;
+function firstSelectablePlace(patterns, { places }) {
+  return places.find(({ segments, couldSelect }) =>
+    patterns.some((pattern) => couldSelect(pattern, segments)),
+  );
 }
 
 function checkOutputOverlaps(manifest, workspace) {
@@ -382,9 +261,10 @@ function checkOutputOverlaps(manifest, workspace) {
   return entryLists(manifest.evidence).flatMap(({ field, entries }) =>
     entries.flatMap((entry) => {
       const patterns = entryPatterns(entry, workspace);
-      return outputs
-        .filter((output) => couldSelectOutput(patterns, output))
-        .map(({ key }) => problem(field, outputOverlapMessage(entry, key)));
+      return outputs.flatMap((output) => {
+        const place = firstSelectablePlace(patterns, output);
+        return place === undefined ? [] : [problem(field, place.message(entry, output.key))];
+      });
     }),
   );
 }

@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -7,6 +15,7 @@ import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const doctorScript = fileURLToPath(new URL("../scripts/doctor.mjs", import.meta.url));
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 
 const isolatedAgentDir = mkdtempSync(join(tmpdir(), "reveng-agent-dir-"));
 
@@ -30,6 +39,28 @@ function checkNamed(output, name) {
   return output.checks.find((check) => check.name === name);
 }
 
+const ABSENT_PACKAGE = "reveng-absent-fake-package";
+
+function packageRootDependingIn(parent, on) {
+  const packageRoot = mkdtempSync(join(parent, "package-"));
+  writeFileSync(
+    join(packageRoot, "package.json"),
+    JSON.stringify({ version: "0.3.0", dependencies: on }),
+  );
+  return packageRoot;
+}
+
+function linkInstalled(packageRoot, name) {
+  const modules = join(packageRoot, "node_modules");
+  mkdirSync(modules, { recursive: true });
+  symlinkSync(join(repositoryRoot, "node_modules", name), join(modules, name));
+}
+
+function linkMermaid(packageRoot) {
+  linkInstalled(packageRoot, "mermaid");
+  linkInstalled(packageRoot, "jsdom");
+}
+
 describe("doctor package check", () => {
   let dir;
 
@@ -44,6 +75,7 @@ describe("doctor package check", () => {
   test("reports the manifest version as ok", () => {
     const packageRoot = mkdtempSync(join(dir, "ok-"));
     writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ version: "9.8.7" }));
+    linkMermaid(packageRoot);
     const { status, output } = runDoctor({ packageRoot, scripts: packageRoot });
     assert.equal(status, 0);
     assert.deepEqual(checkNamed(output, "package"), {
@@ -167,6 +199,7 @@ describe("doctor workspace check", () => {
   before(() => {
     dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
     writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "9.8.7" }));
+    linkMermaid(dir);
   });
 
   after(() => {
@@ -207,17 +240,25 @@ describe("doctor workspace check", () => {
     assert.equal(output.verdict, "ok");
   });
 
-  test("lists checks in the order package, pi-subagents, node, scripts, workspace, dependencies, manifest", () => {
+  test("lists checks in the order package, pi-subagents, node, scripts, workspace, dependencies, mermaid, manifest", () => {
     const { output } = runDoctor({ packageRoot: dir, scripts: dir, workspace: dir });
     assert.deepEqual(
       output.checks.map((check) => check.name),
-      ["package", "pi-subagents", "node", "scripts", "workspace", "dependencies", "manifest"],
+      [
+        "package",
+        "pi-subagents",
+        "node",
+        "scripts",
+        "workspace",
+        "dependencies",
+        "mermaid",
+        "manifest",
+      ],
     );
   });
 });
 
 describe("doctor dependencies check", () => {
-  const ABSENT_PACKAGE = "reveng-absent-fake-package";
   let dir;
 
   before(() => {
@@ -228,14 +269,7 @@ describe("doctor dependencies check", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function packageRootDepending(on, parent = dir) {
-    const packageRoot = mkdtempSync(join(parent, "package-"));
-    writeFileSync(
-      join(packageRoot, "package.json"),
-      JSON.stringify({ version: "0.3.0", dependencies: on }),
-    );
-    return packageRoot;
-  }
+  const packageRootDepending = (on, parent = dir) => packageRootDependingIn(parent, on);
 
   function install(parent, name, { manifest = {}, entry = "index.js" } = {}) {
     const installed = join(parent, "node_modules", name);
@@ -271,6 +305,7 @@ describe("doctor dependencies check", () => {
   test("reports an installed fake package as ok with its name", () => {
     const packageRoot = packageRootDepending({ "fake-installed": "1.0.0" });
     install(packageRoot, "fake-installed");
+    linkMermaid(packageRoot);
     const { status, output } = runDoctorIn(packageRoot);
     assert.equal(status, 0);
     assert.deepEqual(checkNamed(output, "dependencies"), {
@@ -322,6 +357,7 @@ describe("doctor dependencies check", () => {
         ["scripts", "ok"],
         ["workspace", "warn"],
         ["dependencies", "fail"],
+        ["mermaid", "fail"],
         ["manifest", "fail"],
       ],
     );
@@ -357,7 +393,6 @@ describe("doctor dependencies check", () => {
   });
 
   test("resolves from the package root, not from the doctor script", () => {
-    const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
     const { output: own } = runDoctorIn(repositoryRoot);
     assert.equal(checkNamed(own, "dependencies").status, "ok", "the repository root lacks npm ci");
     const packageRoot = packageRootDepending({ yaml: "2.8.3" });
@@ -388,10 +423,153 @@ describe("doctor dependencies check", () => {
   });
 });
 
+describe("doctor mermaid check", () => {
+  const SAMPLE = "flowchart LR\n  A --> B";
+  let dir;
+
+  before(() => {
+    dir = mkdtempSync(join(tmpdir(), "reveng-doctor-"));
+  });
+
+  after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const packageRootDepending = (on) => packageRootDependingIn(dir, on);
+
+  function installFakeMermaid(packageRoot, source, version = "1.2.3") {
+    linkInstalled(packageRoot, "jsdom");
+    const installed = join(packageRoot, "node_modules", "mermaid");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(
+      join(installed, "package.json"),
+      JSON.stringify({ name: "mermaid", version, type: "module", main: "index.mjs" }),
+    );
+    writeFileSync(join(installed, "index.mjs"), source);
+  }
+
+  const runDoctorIn = (packageRoot) => runDoctor({ packageRoot, scripts: dir });
+  const mermaidCheck = (output) => checkNamed(output, "mermaid");
+
+  test("reports the bundled parser as ok with its version", () => {
+    const { version } = JSON.parse(
+      readFileSync(join(repositoryRoot, "node_modules", "mermaid", "package.json"), "utf8"),
+    );
+    const { status, output } = runDoctorIn(repositoryRoot);
+    assert.equal(status, 0);
+    assert.deepEqual(mermaidCheck(output), {
+      name: "mermaid",
+      status: "ok",
+      detail: `mermaid ${version}`,
+    });
+  });
+
+  test("reports mermaid and jsdom linked into a package root as ok, and the verdict ok", () => {
+    const packageRoot = packageRootDepending({});
+    linkMermaid(packageRoot);
+    const { output } = runDoctorIn(packageRoot);
+    assert.equal(mermaidCheck(output).status, "ok");
+    assert.equal(output.verdict, "ok");
+  });
+
+  test("loads the parser from the package root, not from the doctor script", () => {
+    const packageRoot = packageRootDepending({});
+    const { status, output } = runDoctorIn(packageRoot);
+    assert.equal(status, 0);
+    assert.equal(checkNamed(output, "dependencies").status, "ok");
+    assert.equal(mermaidCheck(output).status, "fail");
+    assert.match(mermaidCheck(output).detail, /jsdom/);
+    assert.equal(output.verdict, "blocked");
+  });
+
+  test("fails when jsdom is installed and mermaid is not", () => {
+    const packageRoot = packageRootDepending({});
+    linkInstalled(packageRoot, "jsdom");
+    const { output } = runDoctorIn(packageRoot);
+    assert.equal(mermaidCheck(output).status, "fail");
+    assert.match(mermaidCheck(output).detail, /mermaid/);
+  });
+
+  test("initialises the parser without startOnLoad, parses the sample and reports the version", () => {
+    const packageRoot = packageRootDepending({});
+    installFakeMermaid(
+      packageRoot,
+      "export default {\n" +
+        '  initialize(config) { if (config?.startOnLoad !== false) throw new Error("startOnLoad is on"); },\n' +
+        `  async parse(text) { if (text !== ${JSON.stringify(SAMPLE)}) throw new Error("parsed " + JSON.stringify(text)); return {}; },\n` +
+        "};\n",
+      "4.5.6",
+    );
+    const { output } = runDoctorIn(packageRoot);
+    assert.deepEqual(mermaidCheck(output), {
+      name: "mermaid",
+      status: "ok",
+      detail: "mermaid 4.5.6",
+    });
+  });
+
+  test("mirrors a jsdom window onto the globals before mermaid loads", () => {
+    const packageRoot = packageRootDepending({});
+    installFakeMermaid(
+      packageRoot,
+      'if (typeof globalThis.window?.document?.createElement !== "function") throw new Error("no window at load");\n' +
+        'if (typeof globalThis.document?.createElement !== "function") throw new Error("no document at load");\n' +
+        "export default { initialize() {}, async parse() {} };\n",
+    );
+    const { output } = runDoctorIn(packageRoot);
+    assert.equal(mermaidCheck(output).status, "ok");
+  });
+
+  test("fails with the parser error when the sample does not parse", () => {
+    const packageRoot = packageRootDepending({});
+    installFakeMermaid(
+      packageRoot,
+      'export default { initialize() {}, async parse() { throw new Error("no flowchart here"); } };\n',
+    );
+    const { status, output } = runDoctorIn(packageRoot);
+    assert.equal(status, 0);
+    assert.deepEqual(mermaidCheck(output), {
+      name: "mermaid",
+      status: "fail",
+      detail: "no flowchart here",
+    });
+    assert.equal(output.verdict, "blocked");
+  });
+
+  test("fails with the error when mermaid throws as it loads", () => {
+    const packageRoot = packageRootDepending({});
+    installFakeMermaid(packageRoot, 'throw new Error("cannot load mermaid");\n');
+    const { output } = runDoctorIn(packageRoot);
+    assert.deepEqual(mermaidCheck(output), {
+      name: "mermaid",
+      status: "fail",
+      detail: "cannot load mermaid",
+    });
+  });
+
+  test("fails with the dependencies detail, and loads nothing, when dependencies fail", () => {
+    const packageRoot = packageRootDepending({ [ABSENT_PACKAGE]: "1.0.0" });
+    installFakeMermaid(
+      packageRoot,
+      'import { writeFileSync } from "node:fs";\n' +
+        'writeFileSync(new URL("loaded", import.meta.url), "");\n' +
+        "export default { initialize() {}, async parse() {} };\n",
+    );
+    const { status, output } = runDoctorIn(packageRoot);
+    assert.equal(status, 0);
+    assert.deepEqual(mermaidCheck(output), {
+      name: "mermaid",
+      status: "fail",
+      detail: `run npm ci in ${packageRoot}`,
+    });
+    assert.equal(mermaidCheck(output).detail, checkNamed(output, "dependencies").detail);
+    assert.equal(existsSync(join(packageRoot, "node_modules", "mermaid", "loaded")), false);
+    assert.equal(output.verdict, "blocked");
+  });
+});
+
 describe("doctor manifest check", () => {
-  const ABSENT_PACKAGE = "reveng-absent-fake-package";
   const NO_MANIFEST_DETAIL = "no reveng.yaml; run /skill:reveng-init";
-  const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
   const repositoryScripts = join(repositoryRoot, "scripts");
   const ALL_LENSES_READ_DOCUMENTATION = {
     domain: ["documentation"],
@@ -944,11 +1122,9 @@ describe("doctor pi-subagents check", () => {
   test("warns naming both versions when the copy differs from testedWith", () => {
     const agentDir = mkdtempSync(join(dir, "agent-"));
     installIn(agentDir, settingsDeclaring("npm:pi-subagents"), "0.0.1");
-    const { status, output } = runDoctor({
-      packageRoot: packageRootTesting("0.87.0"),
-      scripts: dir,
-      agentDir,
-    });
+    const packageRoot = packageRootTesting("0.87.0");
+    linkMermaid(packageRoot);
+    const { status, output } = runDoctor({ packageRoot, scripts: dir, agentDir });
     const check = checkNamed(output, "pi-subagents");
     assert.equal(status, 0);
     assert.equal(check.status, "warn");

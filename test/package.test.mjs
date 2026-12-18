@@ -232,6 +232,12 @@ describe("checkPackage", () => {
       ]);
     });
 
+    test("names a module below scripts/lib that imports marked", () => {
+      const copy = copyPackage();
+      writeFileSync(join(copy, "scripts/lib/extra.mjs"), 'import { marked } from "marked";\n');
+      assert.deepEqual(checkPackage(copy), ["scripts/lib/extra.mjs: imports marked, which is not in dependencies"]);
+    });
+
     for (const [label, source] of [
       ["a single-quoted import", "import pad from 'left-pad';\n"],
       ["a namespace import", 'import * as pad from "left-pad";\n'],
@@ -554,6 +560,242 @@ describe("checkPackage evidence rules", () => {
     const ranking = KINDS.filter((kind) => kind !== "decisions").map((kind) => `\`${kind}\``).join("\n");
     writeFileSync(join(copy, RULES_FILE), `# Evidence rules\n\n${otherHeadings}\n\n## 3. Ranking\n\n${ranking}`);
     assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: ranking does not name decisions`]);
+  });
+});
+
+describe("checkPackage output rules", () => {
+  const RULES_FILE = "references/output-rules.md";
+  const EVIDENCE_FILE = "references/evidence-rules.md";
+  const HEADINGS = [
+    "## 1. Template",
+    "## 2. IDs",
+    "## 3. Citations",
+    "## 4. Open conflicts",
+    "## 5. Diagrams",
+    "## 6. Corrections",
+  ];
+
+  test("names a missing output rules file", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, RULES_FILE));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: missing`]);
+  });
+
+  for (const heading of HEADINGS) {
+    test(`names a missing heading ${heading}`, () => {
+      const copy = copyPackage();
+      rewrite(copy, RULES_FILE, (text) => text.replace(`${heading}\n`, "\n"));
+      assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ${heading}`]);
+    });
+  }
+
+  test("names a heading demoted to a lower level", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 4. Open conflicts\n", "### 4. Open conflicts\n"));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 4. Open conflicts`]);
+  });
+
+  test("names a heading whose number is wrong", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 5. Diagrams\n", "## 7. Diagrams\n"));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 5. Diagrams`]);
+  });
+
+  test("names every missing heading in the order of the sections", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, RULES_FILE), "# Output rules\n");
+    assert.deepEqual(
+      checkPackage(copy),
+      HEADINGS.map((heading) => `${RULES_FILE}: no heading ${heading}`),
+    );
+  });
+
+  test("reads a heading that ends in spaces or a carriage return", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 2. IDs\n", "## 2. IDs  \r\n"));
+    assert.deepEqual(checkPackage(copy), []);
+  });
+
+  test("takes a heading of the evidence rules as no heading of the output rules", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 3. Citations\n", "\n"));
+    rewrite(copy, EVIDENCE_FILE, (text) => `${text}\n## 3. Citations\n`);
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 3. Citations`]);
+  });
+
+  test("names the evidence rules file before the output rules file", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, RULES_FILE));
+    rmSync(join(copy, EVIDENCE_FILE));
+    assert.deepEqual(checkPackage(copy), [`${EVIDENCE_FILE}: missing`, `${RULES_FILE}: missing`]);
+  });
+});
+
+describe("checkPackage templates", () => {
+  const SAMPLE = readFileSync(join(repositoryRoot, "test/contract/sample-analysis.md"), "utf8");
+  const SAMPLE_PATH = "templates/sample-analysis.md";
+
+  function addTemplate(copy, path, text = SAMPLE) {
+    mkdirSync(dirname(join(copy, path)), { recursive: true });
+    writeFileSync(join(copy, path), text);
+  }
+
+  function changedSample(from, to) {
+    assert.ok(SAMPLE.includes(from), `the sample holds ${from}`);
+    return SAMPLE.replace(from, to);
+  }
+
+  function withSampleTemplate(text) {
+    const copy = copyPackage();
+    addTemplate(copy, SAMPLE_PATH, text);
+    return copy;
+  }
+
+  function otherTemplate(document, { itm = "ITM", flw = "FLW", scn = "SCN" } = {}) {
+    return SAMPLE.replace("document: sample-analysis", `document: ${document}`)
+      .replaceAll("ITM", itm)
+      .replaceAll("FLW", flw)
+      .replaceAll("SCN", scn);
+  }
+
+  test("accepts the sample template unchanged", () => {
+    assert.deepEqual(checkPackage(withSampleTemplate(SAMPLE)), []);
+  });
+
+  test("takes templates/README.md as no template", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, "templates/README.md"), "# Templates\n\nNo frontmatter here.\n");
+    assert.deepEqual(checkPackage(copy), []);
+  });
+
+  const BREACHES = [
+    {
+      name: "a missing key",
+      text: () => changedSample("document: sample-analysis\n", ""),
+      problems: ["missing key document"],
+    },
+    {
+      name: "an unknown key",
+      text: () => changedSample("document: sample-analysis\n", "document: sample-analysis\nauthor: me\n"),
+      problems: ["unknown key author"],
+    },
+    {
+      name: "a prefix outside the capital letter form",
+      text: () => changedSample("  ITM: {", "  itm: {"),
+      problems: ["ids.itm: the prefix must be 2 to 4 capital letters"],
+    },
+    {
+      name: "no conflicts prefix",
+      text: () => changedSample(", conflicts: true", ""),
+      problems: [
+        "ids: exactly one prefix must have conflicts: true, found 0",
+        "ids.SCN.section: only the conflicts prefix may name ## Open conflicts",
+      ],
+    },
+    {
+      name: "a conflicts prefix outside the open conflicts section",
+      text: () => changedSample('SCN: { section: "## Open conflicts"', 'SCN: { section: "## 2. Items"'),
+      problems: ["ids.SCN.section: the conflicts prefix must name ## Open conflicts"],
+    },
+    {
+      name: "a section that is not a heading of the body",
+      text: () => changedSample('"## 2. Items"', '"## 9. Missing"'),
+      problems: ["ids.ITM.section: ## 9. Missing is not a ## heading of the body"],
+    },
+    {
+      name: "the wrong last two headings",
+      text: () => changedSample("## Sources\n", "## Appendix\n"),
+      problems: ["the last two ## headings must be ## Open conflicts and ## Sources, in that order"],
+    },
+  ];
+
+  for (const { name, text, problems } of BREACHES) {
+    test(`names ${name}, prefixed with the template path`, () => {
+      assert.deepEqual(
+        checkPackage(withSampleTemplate(text())),
+        problems.map((problem) => `${SAMPLE_PATH}: ${problem}`),
+      );
+    });
+  }
+
+  test("names a document that differs from the file name", () => {
+    const copy = copyPackage();
+    addTemplate(copy, "templates/other.md");
+    assert.deepEqual(checkPackage(copy), [
+      'templates/other.md: document: "sample-analysis" must equal the file name without .md, other',
+    ]);
+  });
+
+  test("names a prefix that two templates declare, with both paths", () => {
+    const copy = withSampleTemplate(SAMPLE);
+    addTemplate(copy, "templates/second.md", otherTemplate("second", { flw: "FLX", scn: "SCX" }));
+    assert.deepEqual(checkPackage(copy), [
+      `templates/second.md: prefix ITM is also declared by ${SAMPLE_PATH}`,
+    ]);
+  });
+
+  test("names a shared conflicts prefix", () => {
+    const copy = withSampleTemplate(SAMPLE);
+    addTemplate(copy, "templates/second.md", otherTemplate("second", { itm: "ITX", flw: "FLX" }));
+    assert.deepEqual(checkPackage(copy), [
+      `templates/second.md: prefix SCN is also declared by ${SAMPLE_PATH}`,
+    ]);
+  });
+
+  test("names every shared prefix, in the order of the ids", () => {
+    const copy = withSampleTemplate(SAMPLE);
+    addTemplate(copy, "templates/second.md", otherTemplate("second"));
+    assert.deepEqual(checkPackage(copy), [
+      `templates/second.md: prefix ITM is also declared by ${SAMPLE_PATH}`,
+      `templates/second.md: prefix FLW is also declared by ${SAMPLE_PATH}`,
+      `templates/second.md: prefix SCN is also declared by ${SAMPLE_PATH}`,
+    ]);
+  });
+
+  test("names the first template that declares a prefix for each later one", () => {
+    const copy = withSampleTemplate(SAMPLE);
+    addTemplate(copy, "templates/second.md", otherTemplate("second", { flw: "FLX", scn: "SCX" }));
+    addTemplate(copy, "templates/third.md", otherTemplate("third", { flw: "FLY", scn: "SCY" }));
+    assert.deepEqual(checkPackage(copy), [
+      `templates/second.md: prefix ITM is also declared by ${SAMPLE_PATH}`,
+      `templates/third.md: prefix ITM is also declared by ${SAMPLE_PATH}`,
+    ]);
+  });
+
+  test("accepts templates that declare different prefixes", () => {
+    const copy = withSampleTemplate(SAMPLE);
+    addTemplate(copy, "templates/second.md", otherTemplate("second", { itm: "ITX", flw: "FLX", scn: "SCX" }));
+    assert.deepEqual(checkPackage(copy), []);
+  });
+
+  test("names a file that is neither README.md nor a template", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, "templates/notes.txt"), "Not a template.\n");
+    assert.deepEqual(checkPackage(copy), ["templates/notes.txt: neither README.md nor a template"]);
+  });
+
+  test("names a Markdown file below a subdirectory of templates", () => {
+    const copy = copyPackage();
+    addTemplate(copy, "templates/nested/sample-analysis.md");
+    assert.deepEqual(checkPackage(copy), ["templates/nested/sample-analysis.md: neither README.md nor a template"]);
+  });
+
+  test("takes only the README.md of templates itself as no template", () => {
+    const copy = copyPackage();
+    addTemplate(copy, "templates/nested/README.md", "# Nested\n");
+    assert.deepEqual(checkPackage(copy), ["templates/nested/README.md: neither README.md nor a template"]);
+  });
+
+  test("names every failure of every file in one run, each with its own path", () => {
+    const copy = copyPackage();
+    addTemplate(copy, "templates/a.md", otherTemplate("a", { itm: "ITA", flw: "FLA", scn: "SCA" }).replace("ids:\n", "extra: 1\nids:\n"));
+    addTemplate(copy, "templates/b.md", otherTemplate("c", { itm: "ITB", flw: "FLB", scn: "SCB" }));
+    writeFileSync(join(copy, "templates/notes.txt"), "Not a template.\n");
+    assert.deepEqual(checkPackage(copy), [
+      "templates/a.md: unknown key extra",
+      'templates/b.md: document: "c" must equal the file name without .md, b',
+      "templates/notes.txt: neither README.md nor a template",
+    ]);
   });
 });
 

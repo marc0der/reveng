@@ -74,6 +74,7 @@ The result is a verdict, `ok` or `blocked`, with one check each for:
 - `scripts`: the scripts directory;
 - `workspace`: whether the workspace is a Git repository;
 - `dependencies`: the npm packages that reveng depends on;
+- `mermaid`: the bundled Mermaid parser, loaded and run on a sample diagram;
 - `manifest`: the workspace's `reveng.yaml`.
 
 The verdict is `blocked` when any check fails. In pi, the result appears in the session, outside
@@ -166,6 +167,24 @@ standard contradicts the rules file, the rules file applies.
 The doctor's `manifest` check runs the validator. It warns when the workspace has no
 `reveng.yaml`, when a lens is not ready, or when the validator warns. It fails when the manifest
 is not valid or cannot be checked. No stage reads the evidence yet; see Status.
+
+## Output contract
+
+Each document that reveng writes has a template in `templates/`. The template is the contract of
+that document: its headings, its ID prefixes and the sections that must hold a diagram. Every
+writing agent applies `references/output-rules.md` right after the evidence rules.
+
+A writing agent never writes to the output path. It writes an attempt, and a check that runs no
+model, `scripts/contract.mjs`, compares the attempt with its template: headings, placeholders,
+IDs, citations and Mermaid diagrams. Every document is checked against its template and gets one
+correction pass: when the check fails, a fresh run of the writing agent fixes the listed
+problems, and the check runs again.
+
+A document reaches its output path only when it passes. The check then writes it there with a
+provenance block above its first line: the package version, the Git revision of the workspace,
+whether the evidence files differ from that revision, the time, and the evidence that the
+document may cite. A document that fails both checks leaves no file at its output path. No stage
+runs the check yet: each writing spec adds its template and its writer.
 
 ## Untrusted workspaces
 

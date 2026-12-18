@@ -38,3 +38,10 @@ Change the evidence kinds in `scripts/manifest.mjs` and the ranking in
 `references/evidence-rules.md` in the same commit.
 *Why:* no test compares the validator's kinds with the ranking, so a kind in one and not the
 other passes unnoticed.
+
+## RULE-011: Output rules change with the contract checks
+
+Change the conventions in `references/output-rules.md` and the checks in `scripts/contract.mjs`
+in the same commit.
+*Why:* no test compares the two, so a convention that the checks no longer enforce, or a check
+that the conventions never state, passes unnoticed.

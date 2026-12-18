@@ -86,7 +86,7 @@ name, such as `domain-analysis`. `templates/README.md` is not a template.
   - `ids` maps each prefix of the document to the `##` heading of the section where its items
     are defined. A prefix is 2 to 4 capital letters. `diagram: true` means that every item of
     that prefix is defined by a `###` heading and its section holds at least one Mermaid
-    diagram. `diagram` defaults to `false`. `ids` may be empty.
+    diagram. `diagram` defaults to `false`. `ids` may hold the conflict prefix alone.
   - Exactly one prefix has `conflicts: true`, and its `section` is `## Open conflicts`. No
     other prefix names that section. `conflicts` defaults to `false`.
 - Its body is the document's skeleton: the title, every `##` heading, and guidance for the
@@ -186,12 +186,15 @@ or whether a diagram is needed beyond `diagram: true`.
   - `verdict` is `ok` when `problems` is empty.
   - It lists at most 100 problems, in line order, each message cut to 300 characters;
     `omitted` counts the rest. With `promote`, it also writes every problem to the document's
-    path with `.problems.json` appended. It drops problems from the end of the list, adding them
-    to `omitted`, until the UTF-8 encoding of the object is at most 61,440 bytes, the limit of
-    `reveng-step`.
+    path with `.problems.json` appended, as a JSON array in line order with each message cut to
+    300 characters; the array is empty when the verdict is `ok`. It drops problems from the end
+    of the list, adding them to `omitted`, until the UTF-8 encoding of the object is at most
+    61,440 bytes, the limit of `reveng-step`.
   - A missing or unreadable document or template, a template that breaks section 3.1, an
     invalid manifest, or an unknown kind is a `request` problem and a `blocked` verdict, not a
-    script failure.
+    script failure. So is a request that lacks `workspace`, `document`, `template` or `cite`, a
+    field of the wrong type, a `cite` that is not exactly one of its two forms, or a `promote`
+    without `package`. An unknown kind is one that the manifest's `evidence` does not define.
 - With `promote`, it first moves the file at the `promote` path, if one exists, to
   `<dir>/.attempts/<name>.previous.md` (section 3.4), replacing any earlier one. When the
   verdict is `ok`, it then writes the document at the `promote` path with the provenance block
@@ -282,7 +285,7 @@ reveng:
   the first commit.
 - `dirty` is `true` when any allowed file is modified, staged or untracked relative to `HEAD`,
   or when the workspace is in Git with no commit; it is `false` otherwise, including outside
-  Git.
+  Git. An allowed file that Git ignores counts as untracked, because `HEAD` does not hold it.
 - `generated` is the time of promotion, in UTC, to the second.
 - `inputs` has, with `cite.kinds`, one entry per kind: the manifest entries that selected the
   allowed files and their number. With `cite.files`, it is `{ files: [<each path>] }`.
@@ -334,7 +337,7 @@ The verdict rule of spec 004 still holds.
   - promotion on `ok`: the canonical file holds the provenance block of section 3.6 and the
     attempt unchanged below it; outside Git, `revision` is `none`;
   - `dirty: true` after an allowed file is changed and not committed, for an untracked allowed
-    file, and in a repository with no commit;
+    file, for an allowed file that Git ignores, and in a repository with no commit;
   - a `blocked` check with `promote` moving an existing canonical file to
     `.attempts/<name>.previous.md`;
   - more than 100 problems: 100 listed, `omitted` set, output under 60 KiB;
