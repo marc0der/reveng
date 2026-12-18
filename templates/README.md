@@ -23,7 +23,7 @@ ids:
 - `document` equals the file name without `.md`.
 - `ids` maps each ID prefix of the document to the `##` heading of the section where its items are
   defined. A prefix is 2 to 4 capital letters, and belongs to one template in the package.
-  Each entry has these keys:
+  `ids` may hold the conflict prefix alone. Each entry has these keys:
   - `section` is required. It names a `##` heading of the body other than `## Sources`.
   - `diagram` is optional and defaults to `false`. With `diagram: true`, every item of the prefix
     is defined by a `###` heading, and its section holds at least one Mermaid diagram.
