@@ -3165,6 +3165,53 @@ describe("contract script promotion", () => {
       assert.deepEqual(requestMessages(result), ["document: missing"]);
       assert.equal(textAt(root, PREVIOUS), "the old document\n");
     });
+
+    describe("a move that would change the document", () => {
+      const MOVE_MESSAGE = "promote: the move would change the document";
+
+      test("blocks and keeps the document when it is the promote path", () => {
+        const root = promotionWorkspace();
+        const result = promoteIn(root, { promote: ATTEMPT });
+        assertOnlyRequestProblems(result, [MOVE_MESSAGE]);
+        assert.equal(result.output.promoted, null);
+        assert.equal(textAt(root, ATTEMPT), attemptText);
+        assert.equal(existsSync(join(root, "reveng/analyses/.attempts/.attempts")), false);
+      });
+
+      test("blocks and keeps the canonical file when the document is the previous path", () => {
+        const root = promotionWorkspace({ [CANONICAL]: "the old document\n", [PREVIOUS]: attemptText });
+        const result = promoteIn(root, { document: PREVIOUS });
+        assertOnlyRequestProblems(result, [MOVE_MESSAGE]);
+        assert.equal(textAt(root, CANONICAL), "the old document\n");
+        assert.equal(textAt(root, PREVIOUS), attemptText);
+      });
+
+      test("blocks when the promote path leads to the document through a symlinked directory", () => {
+        const root = promotionWorkspace();
+        symlinkSync("analyses", join(root, "reveng/alias"));
+        const result = promoteIn(root, { promote: "reveng/alias/.attempts/domain.1.md" });
+        assertOnlyRequestProblems(result, [MOVE_MESSAGE]);
+        assert.equal(textAt(root, ATTEMPT), attemptText);
+      });
+
+      test("blocks when the document is a symlink to the canonical file", () => {
+        const root = promotionWorkspace({ [CANONICAL]: attemptText });
+        symlinkSync("../domain.md", join(root, "reveng/analyses/.attempts/link.md"));
+        const result = promoteIn(root, { document: "reveng/analyses/.attempts/link.md" });
+        assertOnlyRequestProblems(result, [MOVE_MESSAGE]);
+        assert.equal(textAt(root, CANONICAL), attemptText);
+        assert.equal(existsSync(join(root, PREVIOUS)), false);
+      });
+
+      test("promotes when the canonical file is a symlink to the document", () => {
+        const root = promotionWorkspace();
+        symlinkSync(".attempts/domain.1.md", join(root, CANONICAL));
+        const result = promoteIn(root);
+        assert.equal(result.output.verdict, "ok");
+        assert.equal(textAt(root, ATTEMPT), attemptText);
+        assert.ok(textAt(root, CANONICAL).endsWith(attemptText));
+      });
+    });
   });
 
   describe("the problems file", () => {

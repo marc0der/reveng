@@ -236,13 +236,14 @@ function parseRequest(input) {
   return { request, problems: [] };
 }
 
-function checkRequest(request) {
+function checkRequest(request, promotionMessages) {
   const document = readDocument(request);
   const template = readTemplate(request);
   const evidence = readEvidence(request);
   const packageVersion = readPackageVersion(request);
   const messages = [
     ...checkFields(request),
+    ...promotionMessages,
     ...document.messages,
     ...template.messages,
     ...evidence.messages,
@@ -798,11 +799,28 @@ function promotePathOf({ workspace, promote }) {
   return resolve(workspace, promote);
 }
 
+function previousPathOf(promotePath) {
+  return join(dirname(promotePath), ATTEMPTS_DIRECTORY, `${basename(promotePath, DOCUMENT_EXTENSION)}${PREVIOUS_SUFFIX}`);
+}
+
 function setAsidePreviousDocument(promotePath) {
   if (!isFile(promotePath)) return;
-  const attempts = join(dirname(promotePath), ATTEMPTS_DIRECTORY);
-  mkdirSync(attempts, { recursive: true });
-  renameSync(promotePath, join(attempts, `${basename(promotePath, DOCUMENT_EXTENSION)}${PREVIOUS_SUFFIX}`));
+  const previousPath = previousPathOf(promotePath);
+  mkdirSync(dirname(previousPath), { recursive: true });
+  renameSync(promotePath, previousPath);
+}
+
+// A rename replaces a symlink itself, so only the directories of a moved path are resolved.
+function pathWithRealDirectory(path) {
+  return join(realPathOr(dirname(path), dirname(path)), basename(path));
+}
+
+function moveMessages({ workspace, document }, promotePath) {
+  if (promotePath === undefined || !isNonEmptyString(document)) return [];
+  const documentPath = resolve(workspace, document);
+  const checkedFile = realPathOr(documentPath, documentPath);
+  const movedPaths = [promotePath, previousPathOf(promotePath)].map(pathWithRealDirectory);
+  return movedPaths.includes(checkedFile) ? ["promote: the move would change the document"] : [];
 }
 
 function writeProblemsFile({ workspace, document, promote }, orderedProblems) {
@@ -905,8 +923,9 @@ async function main() {
   const parsed = parseRequest(readFileSync(0, "utf8"));
   const { request } = parsed;
   const promotePath = request === undefined ? undefined : promotePathOf(request);
-  if (promotePath !== undefined) setAsidePreviousDocument(promotePath);
-  const checked = request === undefined ? parsed : checkRequest(request);
+  const promotionMessages = request === undefined ? [] : moveMessages(request, promotePath);
+  if (promotePath !== undefined && promotionMessages.length === 0) setAsidePreviousDocument(promotePath);
+  const checked = request === undefined ? parsed : checkRequest(request, promotionMessages);
   const problems =
     checked.problems.length > 0
       ? checked.problems
