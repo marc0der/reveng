@@ -8,11 +8,6 @@ import { createFakePi } from "./fake-pi.mjs";
 import { parseFrontmatter } from "./frontmatter.mjs";
 import { compileWorkflow } from "./workflow.mjs";
 
-function listFiles(dir, pick) {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter(pick).sort();
-}
-
 function listFilesRecursive(root, dir, pick) {
   const path = join(root, dir);
   if (!existsSync(path)) return [];
@@ -145,9 +140,8 @@ function importedPackages(source) {
 }
 
 function checkScripts(root, dependencies) {
-  return listFiles(join(root, "scripts"), (entry) => SCRIPT_FILE.test(entry)).flatMap((entry) => {
-    const file = `scripts/${entry}`;
-    if (!entry.endsWith(".mjs")) return [`${file}: is not an .mjs ES module`];
+  return listFilesRecursive(root, "scripts", (name) => SCRIPT_FILE.test(name)).flatMap((file) => {
+    if (!file.endsWith(".mjs")) return [`${file}: is not an .mjs ES module`];
     const { status } = spawnSync(process.execPath, ["--check", join(root, file)]);
     if (status !== 0) return [`${file}: does not parse as an ES module`];
     return importedPackages(readFileSync(join(root, file), "utf8"))

@@ -232,6 +232,12 @@ describe("checkPackage", () => {
       ]);
     });
 
+    test("names a module below scripts/lib that imports marked", () => {
+      const copy = copyPackage();
+      writeFileSync(join(copy, "scripts/lib/extra.mjs"), 'import { marked } from "marked";\n');
+      assert.deepEqual(checkPackage(copy), ["scripts/lib/extra.mjs: imports marked, which is not in dependencies"]);
+    });
+
     for (const [label, source] of [
       ["a single-quoted import", "import pad from 'left-pad';\n"],
       ["a namespace import", 'import * as pad from "left-pad";\n'],
