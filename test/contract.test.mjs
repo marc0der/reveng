@@ -8,10 +8,11 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -33,6 +34,11 @@ const validDocument = readFileSync(
 const OUTPUT_LIMIT_BYTES = 61_440;
 
 const workspace = mkdtempSync(join(tmpdir(), "reveng-contract-"));
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CEILING_DIRECTORIES: dirname(workspace),
+});
 mkdirSync(join(workspace, "out"));
 writeFileSync(join(workspace, "out/document.md"), validDocument);
 
@@ -94,11 +100,12 @@ function writeTemplate(text, fileName = SAMPLE_FILE) {
 
 const samplePath = writeTemplate(sample);
 
-function runRaw(input, script = contractScript) {
+function runRaw(input, script = contractScript, environment = {}) {
   const result = spawnSync(process.execPath, [script], {
     input,
     encoding: "utf8",
     timeout: 20_000,
+    env: { ...process.env, ...environment },
   });
   return {
     status: result.status,
@@ -108,7 +115,7 @@ function runRaw(input, script = contractScript) {
   };
 }
 
-function run(changes = {}, script = contractScript) {
+function run(changes = {}, script = contractScript, environment = {}) {
   const request = {
     workspace,
     document: "out/document.md",
@@ -116,7 +123,7 @@ function run(changes = {}, script = contractScript) {
     cite: { files: VALID_DOCUMENT_FILES },
     ...changes,
   };
-  return runRaw(JSON.stringify(request), script);
+  return runRaw(JSON.stringify(request), script, environment);
 }
 
 function requestMessages(result) {
@@ -2916,8 +2923,9 @@ describe("contract script promotion", () => {
     });
   }
 
-  function promoteIn(root, changes = {}) {
-    return run({ workspace: root, document: ATTEMPT, promote: CANONICAL, package: repositoryRoot, ...changes });
+  function promoteIn(root, changes = {}, environment = {}) {
+    const request = { workspace: root, document: ATTEMPT, promote: CANONICAL, package: repositoryRoot, ...changes };
+    return run(request, contractScript, environment);
   }
 
   function textAt(root, path) {
@@ -3123,8 +3131,16 @@ describe("contract script promotion", () => {
     });
   });
 
+  const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
+
+  function promotedIn(root, path = CANONICAL) {
+    const text = textAt(root, path);
+    const match = FRONTMATTER.exec(text);
+    assert.notEqual(match, null, "the promoted file starts with frontmatter");
+    return { block: match[0], provenance: parseYaml(match[1]).reveng, body: text.slice(match[0].length) };
+  }
+
   describe("the promoted document", () => {
-    const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
     const GENERATED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
     const NOTHING_CITED = [
       "# Sample analysis",
@@ -3156,13 +3172,6 @@ describe("contract script promotion", () => {
       "None found.",
       "",
     ].join("\n");
-
-    function promotedIn(root, path = CANONICAL) {
-      const text = textAt(root, path);
-      const match = FRONTMATTER.exec(text);
-      assert.notEqual(match, null, "the promoted file starts with frontmatter");
-      return { block: match[0], provenance: parseYaml(match[1]).reveng, body: text.slice(match[0].length) };
-    }
 
     function packageRootWith(content) {
       const root = mkdtempSync(join(workspace, "package-"));
@@ -3196,13 +3205,18 @@ describe("contract script promotion", () => {
       ]);
     });
 
-    test("names the document of the template and gives revision none and dirty false", () => {
+    test("names the document of the template", () => {
+      const root = promotionWorkspace();
+      promoteIn(root);
+      assert.equal(promotedIn(root).provenance.document, "sample-analysis");
+    });
+
+    test("gives revision none and dirty false outside Git", () => {
       const root = promotionWorkspace();
       promoteIn(root);
       const { provenance } = promotedIn(root);
-      assert.equal(provenance.document, "sample-analysis");
       assert.equal(provenance.revision, "none");
-      assert.equal(provenance.dirty, false);
+      assert.strictEqual(provenance.dirty, false);
     });
 
     test("takes the version from the package.json of the package root", () => {
@@ -3360,5 +3374,210 @@ describe("contract script promotion", () => {
       const result = promoteIn(root, { promote: undefined, package: bare, document: ATTEMPT });
       assert.equal(requestMessages(result).some((message) => message.startsWith("package:")), false);
     });
+  });
+
+  describe("the Git revision and the dirty state", () => {
+    const IDENTITY = ["-c", "user.name=reveng", "-c", "user.email=reveng@example.invalid"];
+    const EXTRA_FILE = "evidence/extra.md";
+    const IGNORED_DIRECTORY_FILE = "evidence/raw/home.html";
+    const COMMIT_ID = /^[0-9a-f]{40}$/;
+
+    function git(root, ...args) {
+      const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    }
+
+    function commit(root, ...paths) {
+      git(root, "init", "-q");
+      git(root, "add", "--", ...paths);
+      git(root, ...IDENTITY, "commit", "-q", "-m", "workspace");
+    }
+
+    function committedWorkspace(files = {}) {
+      const root = promotionWorkspace(files);
+      commit(root, ".");
+      return root;
+    }
+
+    function provenanceAfter(root, changes, environment) {
+      const result = promoteIn(root, changes, environment);
+      assert.deepEqual(problemsOf(result), []);
+      return promotedIn(root).provenance;
+    }
+
+    test("gives the full commit of HEAD as the revision and dirty false when every allowed file is committed", () => {
+      const root = committedWorkspace();
+      const provenance = provenanceAfter(root);
+      assert.match(provenance.revision, COMMIT_ID);
+      assert.equal(provenance.revision, git(root, "rev-parse", "HEAD"));
+      assert.strictEqual(provenance.dirty, false);
+    });
+
+    test("gives the commit of HEAD after a second commit", () => {
+      const root = committedWorkspace();
+      writeFileIn(root, "later.txt", "later\n");
+      git(root, "add", "later.txt");
+      git(root, ...IDENTITY, "commit", "-q", "-m", "later");
+      const provenance = provenanceAfter(root);
+      assert.equal(provenance.revision, git(root, "rev-parse", "HEAD"));
+      assert.strictEqual(provenance.dirty, false);
+    });
+
+    test("gives dirty true for an allowed file that is modified and not committed", () => {
+      const root = committedWorkspace();
+      writeFileIn(root, NOTES_FILE, numberedLines(EVIDENCE_LINES + 1));
+      assert.strictEqual(provenanceAfter(root).dirty, true);
+    });
+
+    test("gives dirty true for an allowed file that is staged", () => {
+      const root = committedWorkspace();
+      writeFileIn(root, NOTES_FILE, numberedLines(EVIDENCE_LINES + 1));
+      git(root, "add", NOTES_FILE);
+      assert.equal(git(root, "status", "--porcelain=v1", "--", NOTES_FILE), `M  ${NOTES_FILE}`);
+      assert.strictEqual(provenanceAfter(root).dirty, true);
+    });
+
+    test("gives dirty true for an allowed file that is untracked", () => {
+      const root = promotionWorkspace();
+      commit(root, NOTES_FILE, ATTEMPT);
+      assert.strictEqual(provenanceAfter(root).dirty, true);
+    });
+
+    test("gives dirty true for an allowed file that Git ignores", () => {
+      const root = promotionWorkspace({ ".gitignore": `${SCREEN_FILE}\n` });
+      commit(root, ".");
+      assert.equal(git(root, "status", "--porcelain=v1", "--ignored"), `!! ${SCREEN_FILE}`);
+      assert.strictEqual(provenanceAfter(root).dirty, true);
+    });
+
+    test("gives dirty true for an allowed file below an ignored directory", () => {
+      const files = { [IGNORED_DIRECTORY_FILE]: numberedLines(5) };
+      const cite = { files: [...VALID_DOCUMENT_FILES, IGNORED_DIRECTORY_FILE] };
+      assert.strictEqual(provenanceAfter(committedWorkspace(files), { cite }).dirty, false);
+      const ignored = committedWorkspace({ ...files, ".gitignore": "evidence/raw/\n" });
+      assert.strictEqual(provenanceAfter(ignored, { cite }).dirty, true);
+    });
+
+    test("gives dirty true for an allowed file that was committed and is now deleted", () => {
+      const cite = { files: [...VALID_DOCUMENT_FILES, EXTRA_FILE] };
+      const root = committedWorkspace({ [EXTRA_FILE]: numberedLines(5) });
+      assert.strictEqual(provenanceAfter(root, { cite }).dirty, false);
+      rmSync(join(root, EXTRA_FILE));
+      assert.strictEqual(provenanceAfter(root, { cite }).dirty, true);
+    });
+
+    test("gives dirty true for an allowed file that Git reports as renamed", () => {
+      const cite = { files: [...VALID_DOCUMENT_FILES, EXTRA_FILE] };
+      const root = committedWorkspace({ [EXTRA_FILE]: numberedLines(5) });
+      git(root, "mv", EXTRA_FILE, "evidence/renamed.md");
+      assert.match(git(root, "status", "--porcelain=v1"), /^R {2}/m);
+      assert.strictEqual(provenanceAfter(root, { cite }).dirty, true);
+    });
+
+    test("gives dirty true and revision none in a repository with no commit", () => {
+      const root = promotionWorkspace();
+      git(root, "init", "-q");
+      const provenance = provenanceAfter(root);
+      assert.equal(provenance.revision, "none");
+      assert.strictEqual(provenance.dirty, true);
+    });
+
+    test("ignores a change to a file that is not allowed", () => {
+      const root = committedWorkspace({ "standards/rules.md": "one\n" });
+      writeFileIn(root, "standards/rules.md", "two\n");
+      writeFileIn(root, "scratch.txt", "scratch\n");
+      assert.notEqual(git(root, "status", "--porcelain=v1"), "");
+      assert.strictEqual(provenanceAfter(root).dirty, false);
+    });
+
+    test("judges a workspace whose status listing is larger than one mebibyte", () => {
+      const root = committedWorkspace();
+      mkdirSync(join(root, "bulk"));
+      for (let index = 0; index < 20_000; index += 1) {
+        writeFileSync(join(root, "bulk", `${String(index).padStart(6, "0")}-${"padding-".repeat(6)}.txt`), "");
+      }
+      const listing = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all");
+      assert.ok(listing.length > 1024 * 1024, `the listing holds ${listing.length} characters`);
+      assert.strictEqual(provenanceAfter(root).dirty, false);
+    });
+
+    test("does not count the problems file and the files it writes itself", () => {
+      const root = committedWorkspace({ [CANONICAL]: "the old document\n" });
+      const provenance = provenanceAfter(root);
+      assert.strictEqual(provenance.dirty, false);
+      assert.ok(existsSync(join(root, `${ATTEMPT}.problems.json`)));
+    });
+
+    test("finds the repository above a workspace that lies in a subdirectory", () => {
+      const repository = buildWorkspace({
+        [`project/${NOTES_FILE}`]: undefined,
+        [`project/${SCREEN_FILE}`]: "not really a picture",
+        [`project/${ATTEMPT}`]: attemptText,
+      });
+      commit(repository, ".");
+      const project = join(repository, "project");
+      const clean = provenanceAfter(project);
+      assert.equal(clean.revision, git(repository, "rev-parse", "HEAD"));
+      assert.strictEqual(clean.dirty, false);
+      writeFileIn(project, NOTES_FILE, numberedLines(EVIDENCE_LINES + 1));
+      assert.strictEqual(provenanceAfter(project).dirty, true);
+    });
+
+    test("judges a workspace that is reached through a symbolic link", () => {
+      const root = committedWorkspace();
+      const link = join(workspace, `link-${basename(root)}`);
+      symlinkSync(root, link);
+      assert.strictEqual(provenanceAfter(link).dirty, false);
+      writeFileIn(root, NOTES_FILE, numberedLines(EVIDENCE_LINES + 1));
+      assert.strictEqual(provenanceAfter(link).dirty, true);
+    });
+
+    test("judges the files that a cite kind selects, the prepared entries before the paths", () => {
+      const manifestFiles = { ...KINDS_FILES, "reveng.yaml": stringify(KINDS_MANIFEST) };
+      const attempt = validDocumentCiting(
+        "../../evidence/prepared/home.md#L1",
+        "../../evidence/interviews/one.txt#L1",
+      );
+      const root = committedWorkspace({ ...manifestFiles, [ATTEMPT]: attempt });
+      const cite = { kinds: ["screenshots", "transcripts"] };
+      writeFileIn(root, "evidence/raw/home.html", "changed\n");
+      assert.strictEqual(provenanceAfter(root, { cite }).dirty, false);
+      writeFileIn(root, "evidence/prepared/new.md", "new\n");
+      assert.strictEqual(provenanceAfter(root, { cite }).dirty, true);
+    });
+
+    test("gives dirty true when Git cannot list the status", () => {
+      const root = committedWorkspace();
+      writeFileSync(join(root, ".git/index"), "not an index");
+      const provenance = provenanceAfter(root);
+      assert.equal(provenance.revision, git(root, "rev-parse", "HEAD"));
+      assert.strictEqual(provenance.dirty, true);
+    });
+
+    test("gives revision none and dirty false when Git is not installed", () => {
+      const root = committedWorkspace();
+      const provenance = provenanceAfter(root, {}, { PATH: join(workspace, "no-such-bin") });
+      assert.equal(provenance.revision, "none");
+      assert.strictEqual(provenance.dirty, false);
+    });
+
+    test("leaves the Git index of the workspace as it was", () => {
+      const root = committedWorkspace();
+      const later = new Date(Date.now() + 60_000);
+      utimesSync(join(root, NOTES_FILE), later, later);
+      const before = readFileSync(join(root, ".git/index"));
+      provenanceAfter(root);
+      assert.deepEqual(readFileSync(join(root, ".git/index")), before);
+    });
+
+    for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"]) {
+      test(`reads the workspace repository whatever ${name} says`, () => {
+        const root = committedWorkspace();
+        const provenance = provenanceAfter(root, {}, { [name]: join(workspace, "no-such-place") });
+        assert.equal(provenance.revision, git(root, "rev-parse", "HEAD"));
+        assert.strictEqual(provenance.dirty, false);
+      });
+    }
   });
 });

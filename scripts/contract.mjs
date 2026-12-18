@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Document, isScalar, isSeq, parse as parseYaml, visit } from "yaml";
@@ -22,6 +23,15 @@ const PREVIOUS_SUFFIX = `.previous${DOCUMENT_EXTENSION}`;
 const PROBLEMS_SUFFIX = ".problems.json";
 const PACKAGE_MANIFEST = "package.json";
 const NO_REVISION = "none";
+const REPOSITORY_ENVIRONMENT = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+];
+const MAXIMUM_GIT_OUTPUT_BYTES = 256 * 1024 * 1024;
+const STATUS_PREFIX_LENGTH = 3;
 const SCRIPTS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const NEWLINE_BYTE = 0x0a;
 const FRONTMATTER_FENCE = "---";
@@ -779,12 +789,66 @@ function provenanceBlock(fields) {
   return `${FRONTMATTER_FENCE}\n${yamlDocument.toString({ lineWidth: 0 })}${FRONTMATTER_FENCE}\n`;
 }
 
+function runGit(directory, args) {
+  const environment = { ...process.env };
+  for (const name of REPOSITORY_ENVIRONMENT) delete environment[name];
+  const result = spawnSync("git", ["-C", directory, "--no-optional-locks", ...args], {
+    encoding: "utf8",
+    env: environment,
+    maxBuffer: MAXIMUM_GIT_OUTPUT_BYTES,
+  });
+  return result.error === undefined && result.status === 0 ? result.stdout : undefined;
+}
+
+function pathsGitListsAsChanged(workspace) {
+  const toplevel = runGit(workspace, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
+  const status = runGit(workspace, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--ignored=matching",
+    "--no-renames",
+  ]);
+  if (toplevel === undefined || status === undefined) return undefined;
+  return new Set(
+    status
+      .split("\0")
+      .filter((entry) => entry !== "")
+      .map((entry) => resolve(toplevel, entry.slice(STATUS_PREFIX_LENGTH))),
+  );
+}
+
+function isEqualOrBelowAny(file, directoriesAndFiles) {
+  for (let path = file; ; path = dirname(path)) {
+    if (directoriesAndFiles.has(path)) return true;
+    if (dirname(path) === path) return false;
+  }
+}
+
+function anyAllowedFileChanged({ workspace, allowedFiles }) {
+  const changed = pathsGitListsAsChanged(workspace);
+  if (changed === undefined) return true;
+  const realWorkspace = realpathSync(workspace);
+  return [...allowedFiles].some((file) =>
+    isEqualOrBelowAny(resolve(realWorkspace, relative(workspace, file)), changed),
+  );
+}
+
+function gitState(targets) {
+  const revision = runGit(targets.workspace, ["rev-parse", "--verify", "HEAD"])?.trim();
+  if (revision !== undefined) return { revision, dirty: anyAllowedFileChanged(targets) };
+  const insideWorkTree = runGit(targets.workspace, ["rev-parse", "--is-inside-work-tree"]);
+  return { revision: NO_REVISION, dirty: insideWorkTree?.trim() === "true" };
+}
+
 function writePromotedDocument(promotePath, checked) {
+  const { revision, dirty } = gitState(checked.targets);
   const provenance = provenanceBlock({
     document: checked.template.document,
     version: checked.version,
-    revision: NO_REVISION,
-    dirty: false,
+    revision,
+    dirty,
     generated: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     inputs: checked.inputs,
   });
