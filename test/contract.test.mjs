@@ -101,12 +101,13 @@ function writeTemplate(text, fileName = SAMPLE_FILE) {
 
 const samplePath = writeTemplate(sample);
 
-function runRaw(input, script = contractScript, environment = {}) {
+function runRaw(input, script = contractScript, environment = {}, directory = undefined) {
   const result = spawnSync(process.execPath, [script], {
     input,
     encoding: "utf8",
     timeout: 20_000,
     env: { ...process.env, ...environment },
+    cwd: directory,
   });
   return {
     status: result.status,
@@ -215,6 +216,66 @@ describe("contract script request fields", () => {
       });
     }
   }
+
+  describe("relative paths", () => {
+    const ATTEMPT_FILE = "out/attempt.md";
+    const FINAL_FILE = "out/final.md";
+    const EARLIER_TEXT = "earlier\n";
+
+    function relativePathWorkspace() {
+      return buildWorkspace({ [ATTEMPT_FILE]: validDocument, [FINAL_FILE]: EARLIER_TEXT });
+    }
+
+    function runIn(directory, request) {
+      return runRaw(JSON.stringify({ template: samplePath, cite: { files: [] }, ...request }), contractScript, {}, directory);
+    }
+
+    for (const [field, relativeValue] of [
+      ["workspace", "workspace-elsewhere"],
+      ["template", SAMPLE_FILE],
+      ["package", "reveng"],
+    ]) {
+      test(`blocks a relative ${field} and reads no file through it`, () => {
+        const root = relativePathWorkspace();
+        const emptyDirectory = mkdtempSync(join(workspace, "empty-"));
+        const request = { workspace: root, document: ATTEMPT_FILE, promote: FINAL_FILE, package: repositoryRoot };
+        const result = runIn(emptyDirectory, { ...request, [field]: relativeValue });
+        assertOnlyRequestProblems(result, [`${field}: must be an absolute path`]);
+        assert.equal(result.output.verdict, "blocked");
+      });
+    }
+
+    test("reads no manifest through a relative workspace", () => {
+      const emptyDirectory = mkdtempSync(join(workspace, "empty-"));
+      const result = runIn(emptyDirectory, {
+        workspace: "workspace-elsewhere",
+        document: ATTEMPT_FILE,
+        cite: { kinds: ["screenshots"] },
+      });
+      assertOnlyRequestProblems(result, ["workspace: must be an absolute path"]);
+    });
+
+    test("moves and writes no file for a relative workspace", () => {
+      const root = relativePathWorkspace();
+      const result = runIn(dirname(root), {
+        workspace: basename(root),
+        document: ATTEMPT_FILE,
+        promote: FINAL_FILE,
+        package: repositoryRoot,
+      });
+      assertOnlyRequestProblems(result, ["workspace: must be an absolute path"]);
+      assert.equal(result.output.promoted, null);
+      assert.equal(readFileSync(join(root, FINAL_FILE), "utf8"), EARLIER_TEXT);
+      assert.deepEqual(readdirSync(join(root, "out")).sort(), ["attempt.md", "final.md"]);
+    });
+
+    test("accepts absolute workspace, template and package paths", () => {
+      const root = relativePathWorkspace();
+      const emptyDirectory = mkdtempSync(join(workspace, "empty-"));
+      const result = runIn(emptyDirectory, { workspace: root, document: ATTEMPT_FILE, package: repositoryRoot });
+      assert.deepEqual(problemsOfCheck(result, "request"), []);
+    });
+  });
 
   test("reports every malformed field in one run", () => {
     const result = run({ workspace: 1, document: 2, template: 3, cite: 4, manifest: 5 });

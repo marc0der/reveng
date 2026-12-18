@@ -9,7 +9,7 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Document, isScalar, isSeq, parse as parseYaml, visit } from "yaml";
 import { fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
@@ -24,6 +24,7 @@ const MAXIMUM_MESSAGE_CHARACTERS = 300;
 const MAXIMUM_OUTPUT_BYTES = 61_440;
 const REQUIRED_STRING_FIELDS = ["workspace", "document", "template"];
 const OPTIONAL_STRING_FIELDS = ["manifest", "promote", "package"];
+const ABSOLUTE_PATH_FIELDS = new Set(["workspace", "template", "package"]);
 const CITE_FORMS = ["kinds", "files"];
 const DEFAULT_MANIFEST = "reveng.yaml";
 const ATTEMPTS_DIRECTORY = ".attempts";
@@ -101,6 +102,10 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value !== "";
 }
 
+function isAbsolutePath(value) {
+  return isNonEmptyString(value) && isAbsolute(value);
+}
+
 function isStringList(value) {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
@@ -119,17 +124,22 @@ function checkCite(cite) {
   return [];
 }
 
+function stringFieldMessages(request, field) {
+  const value = request[field];
+  if (!isNonEmptyString(value)) return [`${field}: must be a non-empty string`];
+  if (ABSOLUTE_PATH_FIELDS.has(field) && !isAbsolute(value)) return [`${field}: must be an absolute path`];
+  return [];
+}
+
 function checkFields(request) {
   const messages = [];
   for (const field of REQUIRED_STRING_FIELDS) {
     if (request[field] === undefined) messages.push(`${field}: missing`);
-    else if (!isNonEmptyString(request[field])) messages.push(`${field}: must be a non-empty string`);
+    else messages.push(...stringFieldMessages(request, field));
   }
   messages.push(...checkCite(request.cite));
   for (const field of OPTIONAL_STRING_FIELDS) {
-    if (request[field] !== undefined && !isNonEmptyString(request[field])) {
-      messages.push(`${field}: must be a non-empty string`);
-    }
+    if (request[field] !== undefined) messages.push(...stringFieldMessages(request, field));
   }
   if (request.promote !== undefined && request.package === undefined) {
     messages.push("package: required when promote is present");
@@ -146,14 +156,14 @@ function readText(path, field) {
 }
 
 function readDocument(request) {
-  if (!isNonEmptyString(request.workspace) || !isNonEmptyString(request.document)) {
+  if (!isAbsolutePath(request.workspace) || !isNonEmptyString(request.document)) {
     return { messages: [] };
   }
   return readText(resolve(request.workspace, request.document), "document");
 }
 
 function readTemplate(request) {
-  if (!isNonEmptyString(request.template)) return { messages: [] };
+  if (!isAbsolutePath(request.template)) return { messages: [] };
   const read = readText(request.template, "template");
   if (read.text === undefined) return read;
   const { template, problems } = parseTemplate(read.text, basename(request.template));
@@ -198,7 +208,7 @@ function evidenceOfKinds(request, manifestPath) {
 
 function readEvidence(request) {
   const { cite, workspace, manifest = DEFAULT_MANIFEST } = request;
-  if (checkCite(cite).length > 0 || !isNonEmptyString(workspace)) return { messages: [] };
+  if (checkCite(cite).length > 0 || !isAbsolutePath(workspace)) return { messages: [] };
   if (cite.files !== undefined) {
     return {
       messages: [],
@@ -211,7 +221,7 @@ function readEvidence(request) {
 }
 
 function readPackageVersion({ promote, package: packageRoot }) {
-  if (!isNonEmptyString(promote) || !isNonEmptyString(packageRoot)) return { messages: [] };
+  if (!isNonEmptyString(promote) || !isAbsolutePath(packageRoot)) return { messages: [] };
   const path = join(packageRoot, PACKAGE_MANIFEST);
   const read = readText(path, "package");
   if (read.text === undefined) return read;
@@ -814,7 +824,7 @@ function renderResult(orderedProblems, promoted) {
 }
 
 function promotePathOf({ workspace, promote }) {
-  if (!isNonEmptyString(workspace) || !isNonEmptyString(promote)) return undefined;
+  if (!isAbsolutePath(workspace) || !isNonEmptyString(promote)) return undefined;
   return resolve(workspace, promote);
 }
 
@@ -843,7 +853,7 @@ function moveMessages({ workspace, document }, promotePath) {
 }
 
 function writeProblemsFile({ workspace, document, promote }, orderedProblems) {
-  if (![workspace, document, promote].every(isNonEmptyString)) return;
+  if (!isAbsolutePath(workspace) || ![document, promote].every(isNonEmptyString)) return;
   const file = `${resolve(workspace, document)}${PROBLEMS_SUFFIX}`;
   if (!isDirectory(dirname(file))) return;
   writeFileSync(file, `${JSON.stringify(orderedProblems, null, 2)}\n`);
