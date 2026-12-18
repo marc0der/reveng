@@ -3561,17 +3561,30 @@ describe("contract script promotion", () => {
     });
 
     test("writes each kind of inputs and the list of cite files on one line", () => {
-      const filesRoot = promotionWorkspace();
-      promoteIn(filesRoot);
-      assert.match(promotedIn(filesRoot).block, /^  inputs: \{ files: \[.*\] \}$/m);
-      const { root } = kindsPromotion(
-        KINDS_MANIFEST,
-        { kinds: ["transcripts", "screenshots"] },
-        "../../evidence/prepared/home.md#L1",
-        "../../evidence/interviews/one.txt#L1",
-      );
+      const LONG_FILE = "evidence/interviews/interview-with-the-order-clerk.txt";
+      const LONG_LINE = 80;
+      const lineMatching = (block, pattern) => {
+        const line = block.split("\n").find((candidate) => pattern.test(candidate));
+        assert.notEqual(line, undefined, `a line of the block matches ${pattern}`);
+        assert.ok(line.length > LONG_LINE, `${JSON.stringify(line)} exceeds ${LONG_LINE} characters`);
+      };
+      const filesRoot = promotionWorkspace({
+        [LONG_FILE]: numberedLines(5),
+        [ATTEMPT]: validDocumentCiting(`../../${LONG_FILE}#L1`, "../../evidence/screen.png"),
+      });
+      promoteIn(filesRoot, { cite: { files: [LONG_FILE, SCREEN_FILE] } });
+      lineMatching(promotedIn(filesRoot).block, /^ {2}inputs: \{ files: \[.*\] \}$/);
+      const transcripts = { paths: [LONG_FILE] };
+      const manifest = { ...KINDS_MANIFEST, evidence: { ...KINDS_MANIFEST.evidence, transcripts } };
+      const root = promotionWorkspace({
+        ...KINDS_FILES,
+        [LONG_FILE]: numberedLines(5),
+        "reveng.yaml": stringify(manifest),
+        [ATTEMPT]: validDocumentCiting("../../evidence/prepared/home.md#L1", `../../${LONG_FILE}#L1`),
+      });
+      promoteIn(root, { cite: { kinds: ["transcripts", "screenshots"] } });
       const { block } = promotedIn(root);
-      assert.match(block, /^ {4}transcripts: \{ .*files: 1 \}$/m);
+      lineMatching(block, /^ {4}transcripts: \{ .*files: 1 \}$/);
       assert.match(block, /^ {4}screenshots: \{ .*files: 1 \}$/m);
     });
 
