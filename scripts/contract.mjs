@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Document, isScalar, isSeq, parse as parseYaml, visit } from "yaml";
@@ -6,6 +6,7 @@ import { fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "./lib/
 import { runManifestValidator } from "./lib/manifest-validator.mjs";
 import { loadMermaidParser } from "./lib/mermaid.mjs";
 import { selectFiles } from "./lib/select.mjs";
+import { isDirectory, isFile } from "./lib/stat.mjs";
 import { parseTemplate } from "./lib/template.mjs";
 
 const MAXIMUM_LISTED_PROBLEMS = 100;
@@ -113,22 +114,6 @@ function checkFields(request) {
     messages.push("package: required when promote is present");
   }
   return messages;
-}
-
-function isFile(path) {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function isDirectory(path) {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
 }
 
 function readText(path, field) {

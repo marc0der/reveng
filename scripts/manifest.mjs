@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
 import {
@@ -11,6 +11,7 @@ import {
   selectFiles,
   walkStart,
 } from "./lib/select.mjs";
+import { isFile } from "./lib/stat.mjs";
 
 const DEFAULT_MANIFEST = "reveng.yaml";
 const TOP_LEVEL_KEYS = ["version", "focus", "standards", "evidence", "lenses", "outputs"];
@@ -197,14 +198,6 @@ function checkSelections(evidence, workspace, realRoot) {
   );
 }
 
-function isExistingFile(path) {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
 function placedEntries(manifest) {
   const standards = isStringList(manifest.standards)
     ? manifest.standards.map((entry) => ({ field: "standards", entry, mustBeFile: true }))
@@ -222,7 +215,7 @@ function placementMessage({ entry, mustBeFile }, workspace, realRoot) {
   const path = join(workspace, entry);
   const message = containmentMessage(entry, path, realRoot);
   if (message !== undefined || !mustBeFile) return message;
-  return isExistingFile(path) ? undefined : `${entry} is not an existing file`;
+  return isFile(path) ? undefined : `${entry} is not an existing file`;
 }
 
 function checkPlacements(manifest, workspace, realRoot) {
