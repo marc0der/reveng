@@ -865,9 +865,18 @@ function anyAllowedFileChanged({ workspace, allowedFiles }) {
   const changed = pathsGitListsAsChanged(workspace);
   if (changed === undefined) return true;
   const realWorkspace = realpathSync(workspace);
-  return [...allowedFiles].some((file) =>
-    isEqualOrBelowAny(resolve(realWorkspace, relative(workspace, file)), changed),
-  );
+  return [...allowedFiles].some((file) => {
+    const pathAsWritten = resolve(realWorkspace, relative(workspace, file));
+    return [pathAsWritten, realPathOr(file, pathAsWritten)].some((path) => isEqualOrBelowAny(path, changed));
+  });
+}
+
+function realPathOr(file, fallback) {
+  try {
+    return realpathSync(file);
+  } catch {
+    return fallback;
+  }
 }
 
 function gitState(targets) {

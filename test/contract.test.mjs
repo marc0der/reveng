@@ -3698,6 +3698,21 @@ describe("contract script promotion", () => {
       assert.strictEqual(provenanceAfter(link).dirty, true);
     });
 
+    test("gives dirty true for a change to an allowed file behind a committed symbolic link", () => {
+      const root = buildWorkspace({
+        "real/notes.md": undefined,
+        "real/screen.png": "not really a picture",
+        [ATTEMPT]: attemptText,
+      });
+      symlinkSync("real", join(root, "evidence"));
+      commit(root, ".");
+      assert.equal(git(root, "ls-files", "-s", "evidence").split(" ")[0], "120000");
+      assert.strictEqual(provenanceAfter(root).dirty, false);
+      writeFileIn(root, "real/notes.md", numberedLines(EVIDENCE_LINES + 1));
+      assert.equal(git(root, "status", "--porcelain=v1", "--", "real", "evidence"), "M real/notes.md");
+      assert.strictEqual(provenanceAfter(root).dirty, true);
+    });
+
     test("judges the files that a cite kind selects, the prepared entries before the paths", () => {
       const manifestFiles = { ...KINDS_FILES, "reveng.yaml": stringify(KINDS_MANIFEST) };
       const attempt = validDocumentCiting(
