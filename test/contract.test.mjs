@@ -1116,6 +1116,9 @@ describe("contract script id check", () => {
   const NO_ROW = '"## Open conflicts" has no row: write only None found. when the document has no open conflict';
 
   const itemRow = (id) => `| ${id} | Item | [item notes][notes] |`;
+  const ITEM_TABLE_HEAD = "| ID | Item | Evidence |\n|----|------|----------|";
+  const itemTable = (id) => `${ITEM_TABLE_HEAD}\n${itemRow(id)}`;
+  const withoutLeadingBars = (text) => text.replace(/^\| ?/gm, "");
 
   describe("definitions", () => {
     test("accepts rows and ### headings that define items in order, with references that resolve", () => {
@@ -1143,7 +1146,7 @@ describe("contract script id check", () => {
 
     test("reports an item defined in a section after its own", () => {
       const row = itemRow("ITM-002");
-      const text = changeValid(`${FLOWS}\n\n`, `${FLOWS}\n\n${row}\n\n`);
+      const text = changeValid(`${FLOWS}\n\n`, `${FLOWS}\n\n${itemTable("ITM-002")}\n\n`);
       assert.deepEqual(problemsOf(runText(text)), [
         idProblem(lineNumberOf(text, row), outside("ITM-002", ITEMS)),
       ]);
@@ -1168,11 +1171,11 @@ describe("contract script id check", () => {
     });
 
     test("reports an item defined above the first ## heading", () => {
-      const text = changeValid("# Sample analysis\n", `# Sample analysis\n${itemRow("ITM-001")}\n`).replace(
+      const text = changeValid("# Sample analysis\n", `# Sample analysis\n${itemTable("ITM-001")}\n`).replace(
         ITEM_ROW,
         itemRow("ITM-002"),
       );
-      assert.deepEqual(problemsOf(runText(text)), [idProblem(2, outside("ITM-001", ITEMS))]);
+      assert.deepEqual(problemsOf(runText(text)), [idProblem(4, outside("ITM-001", ITEMS))]);
     });
 
     test("reports an item under a renamed heading as outside the heading the template names", () => {
@@ -1203,7 +1206,7 @@ describe("contract script id check", () => {
 
     test("reports a table row that defines an item of a diagram prefix", () => {
       const row = itemRow("FLW-002");
-      const text = changeValid(`\`\`\`\n\n${OPEN_CONFLICTS}`, `\`\`\`\n\n${row}\n\n${OPEN_CONFLICTS}`);
+      const text = changeValid(`\`\`\`\n\n${OPEN_CONFLICTS}`, `\`\`\`\n\n${itemTable("FLW-002")}\n\n${OPEN_CONFLICTS}`);
       assert.deepEqual(problemsOf(runText(text)), [
         idProblem(lineNumberOf(text, row), inRow("FLW-002", "FLW")),
       ]);
@@ -1220,6 +1223,72 @@ describe("contract script id check", () => {
         idProblem(line, outside("FLW-001", FLOWS)),
         idProblem(line, inRow("FLW-001", "FLW")),
       ]);
+    });
+    describe("GFM tables", () => {
+      test("accepts both tables of the valid document without leading bars", () => {
+        const text = withoutLeadingBars(validDocument);
+        assert.ok(text.includes("ITM-001 | Order | [order notes][notes] |"));
+        assert.ok(text.includes("SCN-001 | One clerk"));
+        assert.equal(runText(text).output.verdict, "ok");
+      });
+
+      test("accepts both tables of the valid document without leading and closing bars", () => {
+        const text = withoutLeadingBars(validDocument).replace(/ ?\|$/gm, "");
+        assert.ok(text.includes("ITM-001 | Order | [order notes][notes]\n"));
+        assert.deepEqual(problemsOf(runText(text)), []);
+      });
+
+      test("reads a body row without a leading bar as a definition", () => {
+        const row = "ITM-002 | Invoice | [notes][notes] |";
+        const text = withLine(SUMMARY_LINE, `${SUMMARY_TEXT} See ITM-002.`).replace(ITEM_ROW, `${ITEM_ROW}\n${row}`);
+        assert.deepEqual(problemsOf(runText(text)), []);
+      });
+
+      test("reads the Items table reduced to its ITM-001 row as a mention, not as a definition", () => {
+        const text = changeValid(`${ITEM_TABLE_HEAD}\n${ITEM_ROW}`, ITEM_ROW);
+        assert.deepEqual(problemsOf(runText(text)), [
+          idProblem(lineNumberOf(text, ITEM_ROW), undefinedReference("ITM-001")),
+        ]);
+      });
+
+      for (const [name, head] of [
+        ["a header row without its delimiter row", "| ID | Item | Evidence |"],
+        ["a delimiter row without its header row", "|----|------|----------|"],
+        ["a header row with fewer cells than its delimiter row", "| ID | Item |\n|----|------|----------|"],
+        ["a header row with more cells than its delimiter row", "| ID | Item | Evidence | More |\n|----|------|----------|"],
+        ["a header row whose escaped bar joins two cells", "| ID | Item \\| Evidence |\n|----|------|----------|"],
+        ["a delimiter row without a bar", "| ID |\n----"],
+        ["a header row in a fenced block", "```text\n| ID | Item | Evidence |\n```\n|----|------|----------|"],
+      ]) {
+        test(`reads a row below ${name} as a mention, not as a definition`, () => {
+          const text = changeValid(`${ITEM_TABLE_HEAD}\n${ITEM_ROW}`, `${head}\n${ITEM_ROW}`);
+          assert.deepEqual(problemsOfCheck(runText(text), "id"), [
+            idProblem(lineNumberOf(text, ITEM_ROW), undefinedReference("ITM-001")),
+          ]);
+        });
+      }
+
+      test("accepts a header row with an escaped bar inside a cell", () => {
+        const text = changeValid("| ID | Item | Evidence |", "| ID | Item \\| kind | Evidence |");
+        assert.deepEqual(problemsOf(runText(text)), []);
+      });
+
+      test("reads a row after a blank line below the table as a mention, not as a definition", () => {
+        const row = itemRow("ITM-002");
+        const text = withLine(SUMMARY_LINE, `${SUMMARY_TEXT} See ITM-002.`).replace(ITEM_ROW, `${ITEM_ROW}\n\n${row}`);
+        assert.deepEqual(problemsOf(runText(text)), [
+          idProblem(SUMMARY_LINE, undefinedReference("ITM-002")),
+          idProblem(lineNumberOf(text, row), undefinedReference("ITM-002")),
+        ]);
+      });
+
+      test("reads a row after a line without a bar as a mention, not as a definition", () => {
+        const row = itemRow("ITM-002");
+        const text = changeValid(ITEM_ROW, `${ITEM_ROW}\nInvoices follow \\| orders.\n${row}`);
+        assert.deepEqual(problemsOfCheck(runText(text), "id"), [
+          idProblem(lineNumberOf(text, row), undefinedReference("ITM-002")),
+        ]);
+      });
     });
   });
 
@@ -1343,7 +1412,7 @@ describe("contract script id check", () => {
       const row = itemRow("ITM-002");
       const text = withLine(SUMMARY_LINE, "See ITM-002 ([notes][notes]).").replace(
         `${FLOWS}\n\n`,
-        `${FLOWS}\n\n${row}\n\n`,
+        `${FLOWS}\n\n${itemTable("ITM-002")}\n\n`,
       );
       assert.deepEqual(problemsOf(runText(text)), [
         idProblem(lineNumberOf(text, row), outside("ITM-002", ITEMS)),
@@ -1366,7 +1435,6 @@ describe("contract script id check", () => {
 
     for (const [name, row] of [
       ["a first cell with other text", "| ITM-002 and more | x | [notes][notes] |"],
-      ["a row without a leading bar", "ITM-002 | x | [notes][notes] |"],
       ["an ID in a later cell", "| Invoice | ITM-002 | [notes][notes] |"],
       ["bold text around the ID", "| **ITM-002** | x | [notes][notes] |"],
     ]) {

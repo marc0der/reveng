@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Document, isScalar, isSeq, parse as parseYaml, visit } from "yaml";
-import { TABLE_ROW, fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
+import { fencedBlocks, scanLines, secondLevelHeadings, splitLines } from "./lib/markdown.mjs";
 import { runManifestValidator } from "./lib/manifest-validator.mjs";
 import { loadMermaidParser } from "./lib/mermaid.mjs";
 import { selectFiles } from "./lib/select.mjs";
@@ -40,9 +40,9 @@ const OPEN_CONFLICTS_HEADING = "## Open conflicts";
 const SOURCES_HEADING = "## Sources";
 const NONE_FOUND = "None found.";
 const ID_MENTION = /(?<![A-Za-z0-9])([A-Z]{2,4})-(\d{3})(?![A-Za-z0-9])/g;
-const TABLE_ROW_ID = /^ {0,3}\|[ \t]*([A-Z]{2,4})-(\d{3})[ \t]*(?:\||$)/;
+const TABLE_ROW_ID = /^ {0,3}\|?[ \t]*([A-Z]{2,4})-(\d{3})[ \t]*(?:\||$)/;
 const HEADING_ID = /^ {0,3}###[ \t]+([A-Z]{2,4})-(\d{3}):/;
-const DELIMITER_ROW = /^ {0,3}\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const DELIMITER_ROW = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const CITATION_USE = /\[[^[\]]+\]\[([^[\]]+)\]/g;
 const NOT_ESTABLISHED = "Not established";
 const MERMAID_INFO = "mermaid";
@@ -365,8 +365,55 @@ function sectionOfEachLine(lines, headings) {
   });
 }
 
-function definitionIn(line, prefixes) {
-  const row = TABLE_ROW_ID.exec(line.prose);
+function unescapedPipeIndices(text) {
+  const indices = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "\\") index += 1;
+    else if (text[index] === "|") indices.push(index);
+  }
+  return indices;
+}
+
+function cellCount(text) {
+  const trimmed = text.trim();
+  const pipes = unescapedPipeIndices(trimmed);
+  const leading = pipes[0] === 0 ? 1 : 0;
+  const trailing = trimmed.length > 1 && pipes.at(-1) === trimmed.length - 1 ? 1 : 0;
+  return pipes.length + 1 - leading - trailing;
+}
+
+function holdsTableCells(line) {
+  return line !== undefined && line.fence === undefined && unescapedPipeIndices(line.text).length > 0;
+}
+
+function startsTable(header, delimiter) {
+  return (
+    holdsTableCells(header) &&
+    holdsTableCells(delimiter) &&
+    DELIMITER_ROW.test(delimiter.text) &&
+    cellCount(header.text) === cellCount(delimiter.text)
+  );
+}
+
+function tableBodyRows(lines) {
+  const rows = [];
+  let index = 0;
+  while (index < lines.length) {
+    if (startsTable(lines[index], lines[index + 1])) {
+      index += 2;
+      while (holdsTableCells(lines[index])) {
+        rows.push(lines[index]);
+        index += 1;
+      }
+    } else {
+      index += 1;
+    }
+  }
+  return rows;
+}
+
+function definitionIn(line, prefixes, bodyRowLines) {
+  const row = bodyRowLines.has(line.number) ? TABLE_ROW_ID.exec(line.prose) : null;
   const match = row ?? HEADING_ID.exec(line.prose);
   if (match === null || !prefixes.has(match[1])) return undefined;
   const id = `${match[1]}-${match[2]}`;
@@ -380,7 +427,8 @@ function definitionIn(line, prefixes) {
 }
 
 function collectDefinitions(lines, prefixes) {
-  return lines.flatMap((line) => definitionIn(line, prefixes) ?? []);
+  const bodyRowLines = new Set(tableBodyRows(lines).map(({ number }) => number));
+  return lines.flatMap((line) => definitionIn(line, prefixes, bodyRowLines) ?? []);
 }
 
 function checkDefinitions(definitions, sections, declared) {
@@ -433,23 +481,6 @@ function checkReferences(lines, definitions, prefixes) {
   );
 }
 
-function isDelimiterRow(line) {
-  return line !== undefined && DELIMITER_ROW.test(line.prose);
-}
-
-function isTableRow(line) {
-  return line !== undefined && TABLE_ROW.test(line.prose);
-}
-
-function bodyRows(section) {
-  return section.filter((line, index) => {
-    if (!isTableRow(line)) return false;
-    const isHeader = isDelimiterRow(section[index + 1]);
-    const isDelimiter = isDelimiterRow(line) && isTableRow(section[index - 1]);
-    return !isHeader && !isDelimiter;
-  });
-}
-
 function contentLines(section) {
   return section.filter((line) => line.text.trim() !== "");
 }
@@ -459,7 +490,7 @@ function saysOnlyNoneFound(content) {
 }
 
 function checkConflictSection(heading, section, conflictPrefix) {
-  const rows = bodyRows(section);
+  const rows = tableBodyRows(section);
   if (rows.length > 0) {
     return rows
       .filter((row) => TABLE_ROW_ID.exec(row.prose)?.[1] !== conflictPrefix)
@@ -677,7 +708,7 @@ function checkSources(lines, headings, targets) {
 
 function checkCitations(lines, headings, definitions, targets) {
   const conflictRows = sectionsNamed(lines, headings, OPEN_CONFLICTS_HEADING).flatMap(({ heading, body }) =>
-    bodyRows(body).map((row) => ({ heading, row })),
+    tableBodyRows(body).map((row) => ({ heading, row })),
   );
   const conflictRowLines = new Set(conflictRows.map(({ row }) => row.number));
   return [
