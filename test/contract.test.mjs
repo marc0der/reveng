@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -2387,6 +2388,22 @@ describe("contract script citation targets", () => {
       assert.deepEqual(problemsOf(result), [citationProblem(line, unreadable("notes", "evidence"))]);
     });
 
+    test(
+      "reports a file that it may not read as no readable file",
+      { skip: process.getuid?.() === 0 && "root may read a file of mode 0o000" },
+      () => {
+        const locked = "evidence/locked.md";
+        writeFileIn(workspace, locked);
+        chmodSync(join(workspace, locked), 0o000);
+        try {
+          const { line, result } = runNotes(`../${locked}#L1`, { cite: allowing(locked) });
+          assert.deepEqual(problemsOf(result), [citationProblem(line, unreadable("notes", locked))]);
+        } finally {
+          rmSync(join(workspace, locked));
+        }
+      },
+    );
+
     test("reports a device file as no readable file, and never reads it", () => {
       const toRoot = "../".repeat(40);
       const { line, result } = runNotes(`${toRoot}dev/zero#L1`);
@@ -2665,6 +2682,26 @@ describe("contract script citation targets", () => {
 
     test("allows the paths of a kind that has no prepared entries", () => {
       assert.deepEqual(problemsOf(runKinds(INTERVIEW, INTERVIEW, { kinds: ["transcripts"] }).result), []);
+    });
+
+    test("allows the paths of a kind whose prepared list is empty", () => {
+      writeFileIn(
+        kindsWorkspace,
+        "empty-prepared.yaml",
+        stringify({
+          ...KINDS_MANIFEST,
+          evidence: { screenshots: { paths: ["evidence/raw/"], prepared: [] } },
+          lenses: { ...NO_LENSES, interaction: ["screenshots"] },
+        }),
+      );
+      const cite = { kinds: ["screenshots"] };
+      const changes = { manifest: "empty-prepared.yaml" };
+      assert.deepEqual(problemsOf(runKinds(RAW, RAW, cite, changes).result), []);
+      onlyProblem(
+        runKinds(RAW, PREPARED, cite, changes),
+        `[screen]: ${PREPARED}`,
+        refused("screen", "evidence/prepared/home.md"),
+      );
     });
 
     test("allows the files of every kind named, and refuses the files of a kind not named", () => {
