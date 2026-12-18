@@ -30,6 +30,8 @@ const REPOSITORY_ENVIRONMENT = [
   "GIT_COMMON_DIR",
   "GIT_OBJECT_DIRECTORY",
 ];
+const DUBIOUS_OWNERSHIP = "detected dubious ownership";
+const UNTRANSLATED_LOCALE = "C";
 const MAXIMUM_GIT_OUTPUT_BYTES = 256 * 1024 * 1024;
 const STATUS_PREFIX_LENGTH = 3;
 const SCRIPTS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -823,16 +825,18 @@ function provenanceBlock(fields) {
 function runGit(directory, args) {
   const environment = { ...process.env };
   for (const name of REPOSITORY_ENVIRONMENT) delete environment[name];
+  environment.LC_ALL = UNTRANSLATED_LOCALE;
   const result = spawnSync("git", ["-C", directory, "--no-optional-locks", ...args], {
     encoding: "utf8",
     env: environment,
     maxBuffer: MAXIMUM_GIT_OUTPUT_BYTES,
   });
-  return result.error === undefined && result.status === 0 ? result.stdout : undefined;
+  const succeeded = result.error === undefined && result.status === 0;
+  return succeeded ? { stdout: result.stdout } : { stderr: result.stderr ?? "" };
 }
 
 function pathsGitListsAsChanged(workspace) {
-  const toplevel = runGit(workspace, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
+  const toplevel = runGit(workspace, ["rev-parse", "--show-toplevel"]).stdout?.replace(/\n$/, "");
   const status = runGit(workspace, [
     "status",
     "--porcelain=v1",
@@ -840,7 +844,7 @@ function pathsGitListsAsChanged(workspace) {
     "--untracked-files=all",
     "--ignored=matching",
     "--no-renames",
-  ]);
+  ]).stdout;
   if (toplevel === undefined || status === undefined) return undefined;
   return new Set(
     status
@@ -867,10 +871,11 @@ function anyAllowedFileChanged({ workspace, allowedFiles }) {
 }
 
 function gitState(targets) {
-  const revision = runGit(targets.workspace, ["rev-parse", "--verify", "HEAD"])?.trim();
+  const revision = runGit(targets.workspace, ["rev-parse", "--verify", "HEAD"]).stdout?.trim();
   if (revision !== undefined) return { revision, dirty: anyAllowedFileChanged(targets) };
   const insideWorkTree = runGit(targets.workspace, ["rev-parse", "--is-inside-work-tree"]);
-  return { revision: NO_REVISION, dirty: insideWorkTree?.trim() === "true" };
+  const refusedAsDubious = insideWorkTree.stderr?.includes(DUBIOUS_OWNERSHIP) === true;
+  return { revision: NO_REVISION, dirty: insideWorkTree.stdout?.trim() === "true" || refusedAsDubious };
 }
 
 function writePromotedDocument(promotePath, checked) {

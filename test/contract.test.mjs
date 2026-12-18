@@ -3519,6 +3519,16 @@ describe("contract script promotion", () => {
     const EXTRA_FILE = "evidence/extra.md";
     const IGNORED_DIRECTORY_FILE = "evidence/raw/home.html";
     const COMMIT_ID = /^[0-9a-f]{40}$/;
+    const OTHER_OWNER = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+    const GERMAN_LOCALE = { LC_ALL: "de_DE.UTF-8", LANGUAGE: "de" };
+
+    function gitSpeaksGerman() {
+      const result = spawnSync("git", ["-C", join(workspace, "no-such-place"), "status"], {
+        encoding: "utf8",
+        env: { ...process.env, ...GERMAN_LOCALE },
+      });
+      return /^Schwerwiegend:/.test(result.stderr ?? "");
+    }
 
     function git(root, ...args) {
       const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -3620,6 +3630,23 @@ describe("contract script promotion", () => {
       assert.equal(provenance.revision, "none");
       assert.strictEqual(provenance.dirty, true);
     });
+
+    test("gives dirty true and revision none when Git refuses a repository of another owner", () => {
+      const root = committedWorkspace();
+      const provenance = provenanceAfter(root, {}, OTHER_OWNER);
+      assert.equal(provenance.revision, "none");
+      assert.strictEqual(provenance.dirty, true);
+    });
+
+    test(
+      "gives dirty true when Git refuses a repository of another owner in a translated locale",
+      { skip: gitSpeaksGerman() ? false : "Git has no German messages here" },
+      () => {
+        const root = committedWorkspace();
+        const provenance = provenanceAfter(root, {}, { ...OTHER_OWNER, ...GERMAN_LOCALE });
+        assert.strictEqual(provenance.dirty, true);
+      },
+    );
 
     test("ignores a change to a file that is not allowed", () => {
       const root = committedWorkspace({ "standards/rules.md": "one\n" });
