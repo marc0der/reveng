@@ -583,6 +583,7 @@ function anchorMessages({ id, path, anchor }) {
   if (range === null) {
     return [`[${id}] has the line anchor ${JSON.stringify(`#${anchor}`)}: write ${LINE_ANCHOR_FORM}, and a # in the path as %23`];
   }
+  if (BigInt(range[1]) === 0n) return [`[${id}] has the line anchor #${anchor}: lines start at L1`];
   if (range[2] !== undefined && BigInt(range[1]) > BigInt(range[2])) {
     return [`[${id}] has the line anchor #${anchor}: n must not be above m`];
   }
@@ -614,7 +615,7 @@ function lastCitedLine(path, anchor) {
   if (range === null) return undefined;
   const first = BigInt(range[1]);
   const last = BigInt(range[2] ?? range[1]);
-  return first > last ? undefined : last;
+  return first === 0n || first > last ? undefined : last;
 }
 
 function targetMessages({ id, path, anchor }, { workspace, baseDirectory, allowedFiles }) {

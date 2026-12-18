@@ -1855,6 +1855,7 @@ describe("contract script sources check", () => {
   const malformedAnchor = (id, anchor) =>
     `[${id}] has the line anchor ${JSON.stringify(`#${anchor}`)}: write #L<n> or #L<n>-L<m>, and a # in the path as %23`;
   const reversedAnchor = (id, anchor) => `[${id}] has the line anchor #${anchor}: n must not be above m`;
+  const zeroLineAnchor = (id, anchor) => `[${id}] has the line anchor #${anchor}: lines start at L1`;
   const forbiddenAnchor = (id, extension) =>
     `[${id}] cites a ${extension} file: leave out the line anchor`;
   const noPath = (id) => `[${id}] has no path: write [id]: <path>#L<n>`;
@@ -2145,6 +2146,13 @@ describe("contract script sources check", () => {
       }
     });
 
+    test("reports a line anchor that cites line 0, alone or as the first line of a range", () => {
+      for (const anchor of ["L0", "L00", "L0-L0", "L0-L2"]) {
+        const { line, result } = runSource(`../evidence/notes.md#${anchor}`);
+        assert.deepEqual(problemsOf(result), [citationProblem(line, zeroLineAnchor("notes", anchor))], anchor);
+      }
+    });
+
     test("forbids the line anchor for each file kind of the closed list, in any case", () => {
       assert.equal(ANCHORLESS_EXTENSIONS.length, 23);
       const extensions = [...ANCHORLESS_EXTENSIONS, ...ANCHORLESS_EXTENSIONS.map((e) => e.toUpperCase())];
@@ -2311,6 +2319,20 @@ describe("contract script citation targets", () => {
         }
       });
     }
+
+    test("reports #L0 on an empty file as line 0, not as a line beyond the file", () => {
+      const { line, result } = runNotes("../evidence/empty.md#L0", { cite: allowing("evidence/empty.md") });
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, "[notes] has the line anchor #L0: lines start at L1"),
+      ]);
+    });
+
+    test("reports a range from line 0 that ends beyond the file only as line 0", () => {
+      const { line, result } = runNotes("../evidence/three.md#L0-L9", { cite: allowing("evidence/three.md") });
+      assert.deepEqual(problemsOf(result), [
+        citationProblem(line, "[notes] has the line anchor #L0-L9: lines start at L1"),
+      ]);
+    });
 
     test("names the line beyond the file exactly, however large the number", () => {
       const huge = "123456789012345678901234567890";
