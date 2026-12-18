@@ -1,6 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parseDocument } from "yaml";
 import {
   couldMatchBelow,
   DIRECTORY_WILDCARD,
@@ -12,6 +11,7 @@ import {
   walkStart,
 } from "./lib/select.mjs";
 import { isFile } from "./lib/stat.mjs";
+import { isMapping, isStringList, readYamlMapping } from "./lib/yaml.mjs";
 
 const DEFAULT_MANIFEST = "reveng.yaml";
 const TOP_LEVEL_KEYS = ["version", "focus", "standards", "evidence", "lenses", "outputs"];
@@ -41,18 +41,6 @@ function fieldPath(parent, key) {
   return parent === "" ? key : `${parent}.${key}`;
 }
 
-function isMapping(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isStringList(value) {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
-
-function yamlProblem(field, error) {
-  return problem(field, `invalid YAML: ${error.message.split("\n")[0].replace(/:$/, "")}`);
-}
-
 function readManifest(path, field) {
   let source;
   try {
@@ -61,17 +49,11 @@ function readManifest(path, field) {
     const message = error.code === "ENOENT" ? "the file does not exist" : error.message;
     return { errors: [problem(field, message)] };
   }
-  const document = parseDocument(source);
-  if (document.errors.length > 0) {
-    return { errors: document.errors.map((error) => yamlProblem(field, error)) };
+  const { mapping: manifest, yamlErrors } = readYamlMapping(source);
+  if (yamlErrors.length > 0) {
+    return { errors: yamlErrors.map((message) => problem(field, `invalid YAML: ${message}`)) };
   }
-  let manifest;
-  try {
-    manifest = document.toJS();
-  } catch (error) {
-    return { errors: [yamlProblem(field, error)] };
-  }
-  if (!isMapping(manifest)) {
+  if (manifest === undefined) {
     return { errors: [problem(field, "the document is not a mapping")] };
   }
   return { manifest, errors: [] };

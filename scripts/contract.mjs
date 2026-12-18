@@ -18,6 +18,7 @@ import { loadMermaidParser } from "./lib/mermaid.mjs";
 import { selectFiles } from "./lib/select.mjs";
 import { isDirectory, isFile } from "./lib/stat.mjs";
 import { parseTemplate } from "./lib/template.mjs";
+import { isMapping, isStringList } from "./lib/yaml.mjs";
 
 const MAXIMUM_LISTED_PROBLEMS = 100;
 const MAXIMUM_MESSAGE_CHARACTERS = 300;
@@ -94,20 +95,12 @@ const EXTENSIONS_WITHOUT_ANCHOR = new Set([
   ".vsdx",
 ]);
 
-function isMapping(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isNonEmptyString(value) {
   return typeof value === "string" && value !== "";
 }
 
 function isAbsolutePath(value) {
   return isNonEmptyString(value) && isAbsolute(value);
-}
-
-function isStringList(value) {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
 
 function requestProblem(message) {

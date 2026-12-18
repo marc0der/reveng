@@ -1,5 +1,5 @@
-import { parseDocument } from "yaml";
 import { scanLines, secondLevelHeadings, splitLines } from "./markdown.mjs";
+import { isMapping, readYamlMapping } from "./yaml.mjs";
 
 const FRONTMATTER_FENCE = "---";
 const REQUIRED_KEYS = ["document", "ids"];
@@ -9,14 +9,6 @@ const PREFIX_FORM = /^[A-Z]{2,4}$/;
 const OPEN_CONFLICTS = "## Open conflicts";
 const SOURCES = "## Sources";
 const CLOSING_HEADINGS = [OPEN_CONFLICTS, SOURCES];
-
-function isMapping(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function describeYamlError(error) {
-  return error.message.split("\n")[0].replace(/:$/, "");
-}
 
 function splitFrontmatter(lines) {
   if (lines[0] !== FRONTMATTER_FENCE) return { body: lines };
@@ -29,18 +21,11 @@ function readFrontmatter(source) {
   if (source === undefined) {
     return { problems: [`no YAML frontmatter between two ${FRONTMATTER_FENCE} lines`] };
   }
-  const yaml = parseDocument(source);
-  if (yaml.errors.length > 0) {
-    const problems = yaml.errors.map((error) => `invalid YAML frontmatter: ${describeYamlError(error)}`);
-    return { problems };
+  const { mapping: frontmatter, yamlErrors } = readYamlMapping(source);
+  if (yamlErrors.length > 0) {
+    return { problems: yamlErrors.map((message) => `invalid YAML frontmatter: ${message}`) };
   }
-  let frontmatter;
-  try {
-    frontmatter = yaml.toJS();
-  } catch (error) {
-    return { problems: [`invalid YAML frontmatter: ${describeYamlError(error)}`] };
-  }
-  if (!isMapping(frontmatter)) return { problems: ["frontmatter is not a mapping"] };
+  if (frontmatter === undefined) return { problems: ["frontmatter is not a mapping"] };
   return { frontmatter, problems: [] };
 }
 
