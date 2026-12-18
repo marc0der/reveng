@@ -557,6 +557,74 @@ describe("checkPackage evidence rules", () => {
   });
 });
 
+describe("checkPackage output rules", () => {
+  const RULES_FILE = "references/output-rules.md";
+  const EVIDENCE_FILE = "references/evidence-rules.md";
+  const HEADINGS = [
+    "## 1. Template",
+    "## 2. IDs",
+    "## 3. Citations",
+    "## 4. Open conflicts",
+    "## 5. Diagrams",
+    "## 6. Corrections",
+  ];
+
+  test("names a missing output rules file", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, RULES_FILE));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: missing`]);
+  });
+
+  for (const heading of HEADINGS) {
+    test(`names a missing heading ${heading}`, () => {
+      const copy = copyPackage();
+      rewrite(copy, RULES_FILE, (text) => text.replace(`${heading}\n`, "\n"));
+      assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ${heading}`]);
+    });
+  }
+
+  test("names a heading demoted to a lower level", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 4. Open conflicts\n", "### 4. Open conflicts\n"));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 4. Open conflicts`]);
+  });
+
+  test("names a heading whose number is wrong", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 5. Diagrams\n", "## 7. Diagrams\n"));
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 5. Diagrams`]);
+  });
+
+  test("names every missing heading in the order of the sections", () => {
+    const copy = copyPackage();
+    writeFileSync(join(copy, RULES_FILE), "# Output rules\n");
+    assert.deepEqual(
+      checkPackage(copy),
+      HEADINGS.map((heading) => `${RULES_FILE}: no heading ${heading}`),
+    );
+  });
+
+  test("reads a heading that ends in spaces or a carriage return", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 2. IDs\n", "## 2. IDs  \r\n"));
+    assert.deepEqual(checkPackage(copy), []);
+  });
+
+  test("takes a heading of the evidence rules as no heading of the output rules", () => {
+    const copy = copyPackage();
+    rewrite(copy, RULES_FILE, (text) => text.replace("## 3. Citations\n", "\n"));
+    rewrite(copy, EVIDENCE_FILE, (text) => `${text}\n## 3. Citations\n`);
+    assert.deepEqual(checkPackage(copy), [`${RULES_FILE}: no heading ## 3. Citations`]);
+  });
+
+  test("names the evidence rules file before the output rules file", () => {
+    const copy = copyPackage();
+    rmSync(join(copy, RULES_FILE));
+    rmSync(join(copy, EVIDENCE_FILE));
+    assert.deepEqual(checkPackage(copy), [`${EVIDENCE_FILE}: missing`, `${RULES_FILE}: missing`]);
+  });
+});
+
 describe("checkPackage templates", () => {
   const SAMPLE = readFileSync(join(repositoryRoot, "test/contract/sample-analysis.md"), "utf8");
   const SAMPLE_PATH = "templates/sample-analysis.md";

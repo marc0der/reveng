@@ -244,6 +244,15 @@ const EVIDENCE_RULES_HEADINGS = [
   "## 5. Conflicts",
   "## 6. Citations",
 ];
+const OUTPUT_RULES = "references/output-rules.md";
+const OUTPUT_RULES_HEADINGS = [
+  "## 1. Template",
+  "## 2. IDs",
+  "## 3. Citations",
+  "## 4. Open conflicts",
+  "## 5. Diagrams",
+  "## 6. Corrections",
+];
 const RANKING_HEADING = "## 3. Ranking";
 const RANKED_KINDS = [
   "screenshots",
@@ -288,6 +297,12 @@ function checkEvidenceRules(root) {
   return [...missingHeadings, ...unrankedKinds];
 }
 
+function checkOutputRules(root) {
+  const lines = readRulesLines(root, OUTPUT_RULES);
+  if (lines === undefined) return [`${OUTPUT_RULES}: missing`];
+  return missingHeadingProblems(OUTPUT_RULES, lines, OUTPUT_RULES_HEADINGS);
+}
+
 const TEMPLATES = "templates";
 const TEMPLATES_README = `${TEMPLATES}/README.md`;
 
@@ -328,6 +343,7 @@ export function checkPackage(root) {
     ...checkExtensionImports(root, dependencies),
     ...checkWorkflowReferences(root),
     ...checkEvidenceRules(root),
+    ...checkOutputRules(root),
     ...checkTemplates(root),
   ];
 }
