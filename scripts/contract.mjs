@@ -945,9 +945,9 @@ async function main() {
       : await checkDocument(checked.documentText, checked.template, checked.targets);
   const orderedProblems = orderProblems(problems);
   if (request !== undefined) writeProblemsFile(request, orderedProblems);
-  const passes = orderedProblems.length === 0 && promotePath !== undefined;
-  if (passes) writePromotedDocument(promotePath, checked);
-  process.stdout.write(renderResult(orderedProblems, passes ? request.promote : null));
+  const promotes = orderedProblems.length === 0 && promotePath !== undefined;
+  if (promotes) writePromotedDocument(promotePath, checked);
+  process.stdout.write(renderResult(orderedProblems, promotes ? request.promote : null));
 }
 
 await main();
