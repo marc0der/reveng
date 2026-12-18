@@ -848,6 +848,29 @@ describe("contract script heading check", () => {
     ]);
   });
 
+  for (const extra of [" ## Extra", "   ## Extra", "##"]) {
+    test(`reports the extra heading ${JSON.stringify(extra)} at its line`, () => {
+      const text = changeValid(`${OPEN_CONFLICTS}\n`, `${extra}\n\nSome notes.\n\n${OPEN_CONFLICTS}\n`);
+      const quoted = JSON.stringify(extra.trimStart());
+      assert.deepEqual(problemsOf(runText(text)), [
+        {
+          line: lineNumberOf(text, extra),
+          check: "heading",
+          message: `extra heading ${quoted}: the template has no such ## heading`,
+        },
+      ]);
+    });
+  }
+
+  test("reads a ## line indented four spaces as no heading", () => {
+    const text = withLine(SUMMARY_LINE, "Text.\n\n    ## Not a heading");
+    assert.deepEqual(problemsOf(runText(text)), []);
+  });
+
+  test("reads a heading with a closing # run as the heading without it", () => {
+    assert.deepEqual(problemsOf(runText(changeValid(`${SUMMARY}\n`, `${SUMMARY} ##\n`))), []);
+  });
+
   test("ignores trailing spaces on a heading", () => {
     assert.deepEqual(problemsOf(runText(changeValid(`${ITEMS}\n`, `${ITEMS}  \t\n`))), []);
   });

@@ -4,7 +4,8 @@ const MAXIMUM_BLOCK_INDENT = 3;
 const LIST_ITEM_MARKER = /^([-+*]|\d{1,9}[.)])( +)/;
 const MAXIMUM_MARKER_SPACES = 4;
 const LEADING_SPACES = /^ */;
-const SECOND_LEVEL_HEADING = /^##[ \t]+\S/;
+const SECOND_LEVEL_HEADING = /^ {0,3}##(?:[ \t]|$)/;
+const CLOSING_HASHES = /[ \t]+#+[ \t]*$/;
 export const TABLE_ROW = /^ {0,3}\|/;
 const BLANK_LINE = /^[ \t]*$/;
 const ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
@@ -167,8 +168,12 @@ export function fencedBlocks(scannedLines) {
   return blocks.map(({ info, line, content }) => ({ info, line, content }));
 }
 
+function headingText(text) {
+  return text.slice(indentOf(text)).replace(CLOSING_HASHES, "").trimEnd();
+}
+
 export function secondLevelHeadings(scannedLines) {
   return scannedLines
     .filter((line) => line.fence === undefined && SECOND_LEVEL_HEADING.test(line.text))
-    .map((line) => ({ line: line.number, text: line.text.trimEnd() }));
+    .map((line) => ({ line: line.number, text: headingText(line.text) }));
 }

@@ -371,11 +371,55 @@ describe("secondLevelHeadings", () => {
     ]);
   });
 
-  test("skips # and ### headings and a ## without a space or text", () => {
-    assert.deepEqual(secondLevelHeadings(scan("# a\n### b\n#### c\n##d\n##\n## \n## ok")), [
-      { line: 7, text: "## ok" },
+  test("skips # and ### headings and a ## with text but no space", () => {
+    assert.deepEqual(secondLevelHeadings(scan("# a\n### b\n#### c\n##d\n## ok")), [
+      { line: 5, text: "## ok" },
     ]);
   });
+
+  test("lists a bare ## line, with or without trailing spaces, as the heading ##", () => {
+    assert.deepEqual(secondLevelHeadings(scan("##\n\n## \t")), [
+      { line: 1, text: "##" },
+      { line: 3, text: "##" },
+    ]);
+  });
+
+  for (const [name, line] of [
+    ["one leading space", " ## Extra"],
+    ["three leading spaces", "   ## Extra"],
+  ]) {
+    test(`lists a ## heading with ${name} without the spaces`, () => {
+      assert.deepEqual(secondLevelHeadings(scan(`Text.\n\n${line}`)), [{ line: 3, text: "## Extra" }]);
+    });
+  }
+
+  test("skips a ## line indented four spaces", () => {
+    assert.deepEqual(secondLevelHeadings(scan("Text.\n\n    ## Extra\n\n    ## Code")), []);
+  });
+
+  for (const [line, text] of [
+    ["## Sources ##", "## Sources"],
+    ["## Sources #", "## Sources"],
+    ["## Sources\t###  ", "## Sources"],
+    ["  ## Sources ##", "## Sources"],
+    ["## ##", "##"],
+    ["## #", "##"],
+  ]) {
+    test(`removes the closing # run of ${JSON.stringify(line)}`, () => {
+      assert.deepEqual(secondLevelHeadings(scan(line)), [{ line: 1, text }]);
+    });
+  }
+
+  for (const [line, text] of [
+    ["## Sources#", "## Sources#"],
+    ["## Sources ##x", "## Sources ##x"],
+    ["## C# notes", "## C# notes"],
+    ["## #1 item", "## #1 item"],
+  ]) {
+    test(`keeps a # that is no closing run in ${JSON.stringify(line)}`, () => {
+      assert.deepEqual(secondLevelHeadings(scan(line)), [{ line: 1, text }]);
+    });
+  }
 
   test("skips a ## line inside a fenced block and lists one after it", () => {
     assert.deepEqual(secondLevelHeadings(scan("```\n## no\n```\n## yes")), [
