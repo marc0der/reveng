@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Document, isScalar, isSeq, parse as parseYaml, visit } from "yaml";
@@ -36,6 +45,7 @@ const MAXIMUM_GIT_OUTPUT_BYTES = 256 * 1024 * 1024;
 const STATUS_PREFIX_LENGTH = 3;
 const SCRIPTS_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 const NEWLINE_BYTE = 0x0a;
+const LINE_COUNT_CHUNK_BYTES = 1024 * 1024;
 const FRONTMATTER_FENCE = "---";
 const PLACEHOLDER_MARKER = /\{\{|\}\}|<!--/g;
 const OPEN_CONFLICTS_HEADING = "## Open conflicts";
@@ -630,16 +640,25 @@ function decodePath(path) {
 
 function lineCountOf(file) {
   if (!isFile(file)) return undefined;
+  let descriptor;
   try {
-    const bytes = readFileSync(file);
+    descriptor = openSync(file, "r");
+    const chunk = Buffer.alloc(LINE_COUNT_CHUNK_BYTES);
     let count = 0;
-    for (let at = bytes.indexOf(NEWLINE_BYTE); at !== -1; at = bytes.indexOf(NEWLINE_BYTE, at + 1)) {
-      count += 1;
+    let lastByte;
+    for (let read = readSync(descriptor, chunk); read > 0; read = readSync(descriptor, chunk)) {
+      const bytes = chunk.subarray(0, read);
+      for (let at = bytes.indexOf(NEWLINE_BYTE); at !== -1; at = bytes.indexOf(NEWLINE_BYTE, at + 1)) {
+        count += 1;
+      }
+      lastByte = bytes[read - 1];
     }
-    const endsInsideLine = bytes.length > 0 && bytes[bytes.length - 1] !== NEWLINE_BYTE;
+    const endsInsideLine = lastByte !== undefined && lastByte !== NEWLINE_BYTE;
     return endsInsideLine ? count + 1 : count;
   } catch {
     return undefined;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
 }
 

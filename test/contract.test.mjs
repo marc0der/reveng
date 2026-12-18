@@ -8,6 +8,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -2387,6 +2388,41 @@ describe("contract script citation targets", () => {
         }
       });
     }
+
+    test("counts the lines of a file longer than three read chunks, across each chunk boundary", () => {
+      const chunkBytes = 1024 * 1024;
+      const line = "abcdef\n";
+      const totalBytes = 3 * chunkBytes + 5;
+      const fullLines = Math.floor(totalBytes / line.length);
+      const tail = "x".repeat(totalBytes % line.length);
+      const file = "evidence/chunked.log";
+      writeFileIn(workspace, file, line.repeat(fullLines) + tail);
+      const count = fullLines + 1;
+      try {
+        const last = runNotes(`../${file}#L${count}`, { cite: allowing(file) });
+        assert.deepEqual(problemsOf(last.result), []);
+        const { line: number, result } = runNotes(`../${file}#L${count + 1}`, { cite: allowing(file) });
+        assert.deepEqual(problemsOf(result), [
+          citationProblem(number, beyond("notes", count + 1, file, `${count} lines`)),
+        ]);
+      } finally {
+        rmSync(join(workspace, file));
+      }
+    });
+
+    test("counts the lines of a file over 2 GiB", () => {
+      const file = "evidence/huge.log";
+      writeFileIn(workspace, file, "");
+      truncateSync(join(workspace, file), 2_147_483_658);
+      try {
+        const first = runNotes(`../${file}#L1`, { cite: allowing(file) });
+        assert.deepEqual(problemsOf(first.result), []);
+        const { line, result } = runNotes(`../${file}#L2`, { cite: allowing(file) });
+        assert.deepEqual(problemsOf(result), [citationProblem(line, beyond("notes", 2, file, "1 line"))]);
+      } finally {
+        rmSync(join(workspace, file));
+      }
+    });
 
     test("reports #L0 on an empty file as line 0, not as a line beyond the file", () => {
       const { line, result } = runNotes("../evidence/empty.md#L0", { cite: allowing("evidence/empty.md") });
